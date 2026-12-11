@@ -133,12 +133,20 @@ func _build() -> void:
 	look.anchor_left = 0.42
 	look.anchor_right = 1.0
 	look.anchor_bottom = 0.58
+	# Start below the HUD PLAY ONLINE button (top-right): in v0.3
+	# this area covered it and ate the taps meant for the lobby.
+	look.offset_top = 130.0
 	add_child(look)
 
-	var fire := _make_button("FIRE", Vector2(-164, -184), Vector2(140, 140), 30)
+	var fire := _make_button("FIRE", Vector2(-176, -196), Vector2(152, 152), 32)
 	fire.add_theme_color_override("font_color", Color(1.0, 0.435, 0.38))
-	fire.button_down.connect(func() -> void: Input.action_press("fire"))
-	fire.button_up.connect(func() -> void: Input.action_release("fire"))
+	# Obvious pressed state so a thumb knows the button registered.
+	fire.button_down.connect(func() -> void:
+		Input.action_press("fire")
+		fire.modulate = Color(1.6, 0.7, 0.6))
+	fire.button_up.connect(func() -> void:
+		Input.action_release("fire")
+		fire.modulate = Color.WHITE)
 
 	var jump := _make_button("JUMP", Vector2(-324, -164), Vector2(104, 104), 26)
 	jump.button_down.connect(func() -> void:

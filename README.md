@@ -1,26 +1,32 @@
-# FRIENDLY FIRE & BRIMSTONE — Greybox v0.3 (multiplayer APK)
+# FRIENDLY FIRE & BRIMSTONE — Greybox v0.4 (bots + arena APK)
 
 A switchable first-person / third-person comedy shooter in Godot 4.3+
 (tested on 4.3; Ben's Godot is 4.7), built from Ben and Gem's
 "Game Design Pitch" thread: bureaucratic mercenaries fighting turf wars
 over petty zoning disputes, in a comic-book world that knows it's failing.
 
-**This is v0.3, a greybox with multiplayer.** One blockout map, one
-placeholder rifle, the FPS/TPS camera rig, the halftone toon shader,
-touch controls and gamepad support — and now room-code multiplayer:
-host a room, share the code, friends join and shoot each other around
-Suburbia. No characters, no second map, no game modes yet — Gem's
-recommendation was to lock the camera rig and the look first, and
-that's what this is.
+**This is v0.4, a greybox with bots and a real arena.** Ben played
+v0.3 on his Pixel and called it: the map was a T you run back and
+forth on, houses were solid boxes, there was nobody to shoot, and
+shooting had no visible feedback. v0.4 answers all four: 5 bots
+roam and fight back (solo and in multiplayer rooms), the map is a
+looped arena with 8 enterable houses and an enterable strip mall,
+shooting has fat tracers/muzzle flash/kick/sound/damage numbers,
+and lobby connection failures surface in plain words with a
+timeout and a CANCEL button instead of spinning silently. Still
+one placeholder rifle, no roster characters or game modes yet.
 
-## Play it on your phone (v0.3 APK)
+## Play it on your phone (v0.4 APK)
 
-`Friendly-Fire-Brimstone-v0.3.apk` — install it on the Pixel 8a
-(sideload: tap the APK, allow install from this source if it asks).
-Same signing key as v0.2, so it installs right over it. GitHub
-release v0.3 has the APK attached.
+`Friendly-Fire-Brimstone-v0.4.apk` — install it on the Pixel 8a
+(sideload: tap the APK, allow install from this source if it asks;
+if Play Protect blocks, More details → Install anyway; open it
+from Files/Downloads, not from inside Drive). Same signing key as
+v0.2/v0.3, so it installs right over them. GitHub release v0.4
+has the APK attached. Solo play drops you straight into the arena
+with 5 bots — no lobby needed to get a fight.
 
-## Multiplayer (v0.3)
+## Multiplayer (v0.3, bots added v0.4)
 
 Room-code play through a Cloudflare relay — no port forwarding, works
 behind NAT:
@@ -37,8 +43,13 @@ behind NAT:
 
 Up to 8 players per room. Everyone is a colored toon capsule with a
 name tag. The rifle does Gem's assault-rifle damage (24 body / 38
-head, host-authoritative); death respawns you after 3 seconds. Solo
-play is unchanged — just don't open the lobby.
+head, host-authoritative); death respawns you after 3 seconds.
+**Bots fight in rooms too**: the host simulates the same 5 bots and
+broadcasts them to clients, so a two-player room is a 7-fighter
+match. If connecting fails (no WiFi, relay unreachable, wrong code,
+version mismatch) the lobby says so in plain words, shows elapsed
+seconds while connecting, and offers CANCEL — no silent spinning.
+Solo play needs no lobby: bots are already roaming.
 
 **How it works:** a Cloudflare Worker (`friendly-fire-relay`) with one
 Durable Object per room code relays packets between players over
@@ -46,7 +57,7 @@ WebSocket (`wss://friendly-fire-relay.benmiller8291.workers.dev/room/<CODE>`).
 The host is peer 1 and calls the damage; if the host leaves, the room
 closes for everyone (no host migration yet). Relay source is in
 `relay/worker.js` and is excluded from the APK. Firebase profiles /
-XP / friends come after this build — nothing account-based is in v0.3.
+XP / friends come after this build — nothing account-based is in v0.4.
 
 ## Open it on desktop
 
@@ -81,21 +92,40 @@ there is no parallel movement logic for touch or gamepad.
 
 ## What the greybox covers
 
-- **Suburbia Cul-de-Sac-ocalypse, simplified (~195m playable; the
-  concept map is ~400m):** four floating asteroid-chunk ground pieces
-  over a void, jagged crosshatched rock under the turf, a central
-  cul-de-sac with the Golden Lawn Flamingo on its island, 8 box houses
-  with peaked roofs (one boomerang roof, two tilted carports, three
-  oversized TV antennas), a strip-mall block with a coral awning,
-  chunky picket fences, cross-shaped asphalt roads.
+- **Suburbia Cul-de-Sac-ocalypse arena (v0.4 rework, ~156m island):**
+  one floating island over the void, cross streets plus a ring road
+  so routes loop instead of running back and forth on a T. Alleys
+  and side yards between houses, a back route along the north edge,
+  cover everywhere: crate stacks, low walls, greybox cars, chunky
+  picket fences, yard flamingos.
+- **8 enterable houses:** open doorways front and back (through-
+  routes), 6 window openings per house at shooting height (sill
+  1.0m — shoot over it standing, covered crouched), a divided
+  interior with two rooms and cover to duck around, flat roofs
+  with parapets, exterior roof stairs on 4 of them, TV antennas.
+- **Enterable strip mall:** three open shopfronts, divided
+  interior with counters, back door, coral awning and roof sign.
+- **Bottomless pits (4):** gaps breaking the north, east, and south
+  roads and the west ring, each crossed by one narrow plank
+  bridge. Falling in — or off the island edge — is death and a
+  respawn, for players and bots alike.
+- **Bots (5):** crimson toon capsules with BOT-n name tags and
+  live HP. They roam the streets and through house interiors on a
+  waypoint graph, and when they see you they strafe at range and
+  burst-fire with human-ish inaccuracy and reaction delay. Same
+  damage numbers both ways (24 body / 38 head); death flops them
+  over with a "DOWN!" and they respawn after 4s. Count is the
+  `BOT_COUNT` constant in `scripts/bots.gd`.
+- **Shooting feedback (v0.4):** fat fading tracer, muzzle flash,
+  gun kick, synthesized rifle crack, impact puffs, damage numbers
+  on bots, bigger hit marker (gold on headshots), red hurt flash.
 - **Trampolines (3):** bounce pads that launch you ~7.8m up with a
-  horizontal boost in your input direction — enough to clear the
-  two-story roofs.
+  horizontal boost in your input direction — enough to clear roofs.
 - **Storm drains (2 pairs):** hop in with E or by crouch-sliding in;
   a 0.45s panel-wipe transition pops you out the paired drain with a
   forward impulse and a little upward pop. 2s cooldown per pair.
-- **Shooting targets (3):** coral boards in the cul-de-sac. Shoot one
-  and it tips over with a "THWACK!", then pops back up.
+- **Shooting targets (3):** coral boards near the cul-de-sac. Shoot
+  one and it tips over with a "THWACK!", then pops back up.
 - **Comic-book look:** custom toon shader — 2–3 band stepped diffuse,
   Ben-Day dots only in the mid-tone shadow band, solid ink in deep
   shadows, flat punchy highlights, neon cyan/magenta rim light.
@@ -155,6 +185,19 @@ Change one, run the scene, feel it.
 | MAG_SIZE | 30 | rounds per mag (infinite reserve in greybox) |
 | RELOAD_TIME | 1.4 | s |
 | RANGE | 200.0 | m hitscan range |
+
+### Bots (`scripts/bot.gd`, `scripts/bots.gd`)
+
+| Constant | Default | What it does |
+|---|---|---|
+| BOT_COUNT | 5 | bots in solo and in every multiplayer room |
+| DAMAGE_BODY / DAMAGE_HEAD | 24 / 38 | Gem's assault-rifle numbers, both ways |
+| SIGHT_RANGE / FIRE_RANGE | 60 / 55 | m — spot you / open fire |
+| REACTION_TIME | 0.45 | s before the first burst after spotting you |
+| BURST_MIN..MAX / BURST_INTERVAL | 4–7 / 0.14s | burst length and bot fire rate |
+| SPREAD_DEGREES | 2.1 | aim cone half-angle — human, not aimbot |
+| PREFERRED_RANGE | 16 | m — strafe orbit distance |
+| RESPAWN_TIME | 4.0 | s from death (or pit fall) to respawn |
 
 ### Trampolines (`scripts/trampoline.gd`)
 
@@ -230,7 +273,10 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `scripts/player.gd` | Movement + FPS/TPS camera rig + shared aim point |
 | `scripts/weapon.gd` | Hitscan rifle: fire, tracer, reload, hit marker |
 | `scripts/touch_controls.gd` | Touch layer: virtual stick, drag-look, action buttons |
-| `scripts/map_builder.gd` | Builds the whole greybox map at runtime |
+| `scripts/map_builder.gd` | Builds the arena at runtime + bot waypoint graph |
+| `scripts/bot.gd` | Bot fighter: AI (roam/engage/strafe/burst), puppet mode |
+| `scripts/bots.gd` | Bot manager: spawn, host simulation, client puppets, pathfinding |
+| `scripts/sfx.gd` | Synthesized rifle-crack sound (no audio assets) |
 | `scripts/trampoline.gd` | Trampoline bounce |
 | `scripts/storm_drain.gd` | Drain teleport pairs |
 | `scripts/target.gd` | Shooting targets that tip over |
@@ -245,7 +291,7 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `shaders/outline.gdshader` | Inverted-hull outline shader |
 | `export_presets.cfg` | Android export preset (APK, package `com.timberpocket.friendlyfire`) |
 | `friendly-fire-release.keystore` | **Release signing key — never lose this, never share it.** Same key signs every version so updates install over the old one. Passwords in `keystore.properties` (mode 600). Note: this JDK's keytool stores the key under the *store* password, so both passwords in the file are the same value. |
-| `Friendly-Fire-Brimstone-v0.3.apk` | Signed v0.3 APK (also on GitHub release v0.3) |
+| `Friendly-Fire-Brimstone-v0.4.apk` | Signed v0.4 APK (also on GitHub release v0.4) |
 
 ## Verification (this machine, Godot 4.3 headless + Xvfb)
 
@@ -307,20 +353,61 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
   from the APK. APK is 45,531,126 bytes, sha256
   `d75c4ef70f0c48b740aa0f299f1ea5afc05a0b16a5fb3fac046aea97750c581e`.
 
+### v0.4 bots + arena verification
+
+- All 16 scripts pass `--check-only`: 0 errors. Headless editor
+  import clean. Headless run 300 frames: 0 script errors. Xvfb run
+  300 frames: 0 script errors (audio-device noise only).
+- Extended smoke test (`scripts/smoke_test.gd`, now asserting with
+  PASS/FAIL): 5 bots spawn and roam (max moved >11m), waypoint
+  graph has 111 nodes, muzzle flash shows while firing, shooting a
+  bot through the touch fire action drops its HP, bot dies and
+  respawns at full HP, tip-over target falls, player walks through
+  a house doorway into the interior, a bot paths through doorways
+  into room B of a house, pit fall kills and respawns the player,
+  and an unreachable relay surfaces a plain-words lobby error and
+  returns to solo. PASS, all checks green.
+- **Multiplayer regression: two headless clients against the
+  deployed relay PASS (multiple runs)** — roster 2, movement sync
+  both ways, host-authoritative damage 100 → 76, and 5 bots present
+  on both sides (host simulates, client puppets). Caveat: through
+  this VM's egress forwarder the connection drops intermittently
+  (~1 in 3 runs) — the same drops reproduce on the unmodified v0.3
+  code through the same forwarder, so it is the test path, not the
+  game. Direct wss from a real phone remains the unproven hop.
+- APK v0.4 verified: `apksigner verify` passes (v1/v2/v3, 1 signer,
+  same key as v0.2/v0.3); `aapt dump badging` shows versionCode 4,
+  versionName 0.4, INTERNET permission, native-code arm64-v8a +
+  armeabi-v7a, no split attributes; `zipalign -c` clean; relay
+  sources excluded. APK is 45,576,607 bytes, sha256
+  `5f950268a675b1f5a895971d12281503941b2149039af837aca63386ed2c441b`.
+
 ## Honest gaps
 
-- **The APK has not run on a real phone or with a real gamepad.**
-  Touch feel, the look-drag speed, button sizes, and the gamepad
-  mapping are unproven until Ben installs it on his Pixel 8a — that
-  install is the real test. Same for a Bluetooth controller.
+- **v0.3 ran on Ben's Pixel 8a** (installed and played); **v0.4 has
+  not yet.** Bot difficulty feel, house-interior fights, and the
+  new shooting feedback are unproven until he plays it. Gamepad
+  mapping is still untested on a real controller.
+- **Why HOST ROOM failed on Ben's phone in v0.3 is still unknown**
+  (his WiFi-only phone at a house with no internet is the leading
+  suspect). v0.4 makes the failure readable: connecting state with
+  elapsed seconds, 12s timeout, plain-words errors, CANCEL. What
+  his screen says next time will name the cause. Also fixed: the
+  touch look area covered the PLAY ONLINE button and ate its taps.
 - Not run on real Windows or in Ben's Godot 4.7 copy; mouse feel,
   real input, and version opening are unproven until the Sarah PC test.
 - No real mouse/keyboard input was exercised here — firing, camera
   switching, crouching, and the drain were verified by the headless
   smoke test calling the same code paths input would call.
-- The greybox map is ~195m across, not the concept's ~400m — it is a
-  blockout to prove the camera rig and the look, not the final scale.
-- No characters, abilities, second map, or CTF/dog-tag modes yet.
+- The arena island is ~156m across, not the concept's ~400m map.
+  Houses are greybox shells (no furniture beyond cover, no doors
+  that open/close, flat roofs instead of the concept's Googie
+  shapes) — spaces to fight through, not finished interiors.
+- Bots are simple: no jumping, no trampolines/drains, no roof
+  play, and they path on the waypoint graph rather than true
+  navmesh. They can still wedge briefly on cover before the
+  stuck-recovery reroutes them.
+- No roster characters, abilities, second map, or CTF/dog-tag modes yet.
   Their design numbers are recorded above so they are ready when
   those pieces get built.
 - The TPS camera pulls in when a wall is behind you, but there is no
@@ -337,4 +424,4 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 - The cul-de-sac shooting targets are local-only per client, not
   synchronized between players.
 - Firebase profiles / XP / items / friends are queued after this
-  build. Nothing account-based is in v0.3.
+  build. Nothing account-based is in v0.4.

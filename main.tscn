@@ -1,10 +1,11 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://scripts/map_builder.gd" id="1_map"]
 [ext_resource type="Script" path="res://scripts/hud.gd" id="2_hud"]
 [ext_resource type="Script" path="res://scripts/touch_controls.gd" id="4_touch"]
 [ext_resource type="Script" path="res://scripts/net.gd" id="5_net"]
 [ext_resource type="Script" path="res://scripts/lobby.gd" id="6_lobby"]
+[ext_resource type="Script" path="res://scripts/bots.gd" id="7_bots"]
 
 [sub_resource type="Environment" id="Environment_1"]
 background_mode = 1
@@ -31,6 +32,9 @@ shadow_enabled = true
 script = ExtResource("1_map")
 
 [node name="Players" type="Node3D" parent="."]
+
+[node name="Bots" type="Node3D" parent="."]
+script = ExtResource("7_bots")
 
 [node name="Net" type="Node" parent="."]
 script = ExtResource("5_net")

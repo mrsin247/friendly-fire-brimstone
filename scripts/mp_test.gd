@@ -1,6 +1,6 @@
 extends SceneTree
-## Headless multiplayer proof for v0.3 — runs against the DEPLOYED
-## Cloudflare relay. Two instances:
+## Headless multiplayer proof for v0.3, extended in v0.4 — runs
+## against the DEPLOYED Cloudflare relay. Two instances:
 ##   godot --headless -s res://scripts/mp_test.gd -- --mp-host --mp-code=ZZMP42
 ##   godot --headless -s res://scripts/mp_test.gd -- --mp-join --mp-code=ZZMP42
 ## Host creates the room, client joins with the code. Both then:
@@ -11,6 +11,9 @@ extends SceneTree
 ##   3. host steps in front of the client, aims, fires briefly;
 ##      client verifies its HP dropped (host-authoritative damage),
 ##      host verifies the roster HP dropped.
+##   4. v0.4: both sides verify 5 bots exist (host simulates,
+##      client receives puppets via bot_state). Bot AI is frozen
+##      during the test so bots don't kill the test players.
 ## Prints [mp] PASS / [mp] FAIL and quits 0 / 1. 60s hard timeout.
 
 var _scene: Node = null
@@ -27,6 +30,7 @@ var _last_attempt: float = -10.0
 
 
 func _initialize() -> void:
+	Engine.max_fps = 60 # headless frames otherwise outrun physics
 	for arg in OS.get_cmdline_user_args():
 		if arg == "--mp-host":
 			_is_host = true
@@ -36,6 +40,11 @@ func _initialize() -> void:
 	_scene = packed.instantiate()
 	root.add_child(_scene)
 	_net = _scene.get_node("Net")
+	_net.status_message.connect(func(text: String, is_error: bool) -> void:
+		print("[mp] status", " ERROR" if is_error else "", ": ", text))
+	# Freeze bot AI: bots still spawn/sync, they just don't shoot
+	# the test players mid-proof.
+	_scene.get_node("Bots").set("ai_enabled", false)
 	# Optional test tunnel: FF_RELAY_BASE + FF_TLS_CA + FF_TLS_CN point the
 	# client at a local forwarder while TLS still verifies against the
 	# real relay hostname (build VM egress cannot be used by Godot).
@@ -56,7 +65,9 @@ func _fail(reason: String) -> void:
 	if _failed:
 		return
 	_failed = true
-	print("[mp] FAIL: ", reason)
+	var roster: Dictionary = _net.get("roster") if _net != null else {}
+	print("[mp] FAIL: ", reason, " (mode=", int(_net.get("mode")),
+		" roster=", roster.keys(), " t=%.1f)" % _time)
 	quit(1)
 
 
@@ -117,6 +128,11 @@ func _process(delta: float) -> bool:
 				print("[mp] remote name in roster: ", remote_name)
 				if remote_name == "" or remote_name == "Joining...":
 					_fail("remote name never registered")
+					return true
+				var bot_count := int(_scene.get_node("Bots").call("get_bot_count"))
+				print("[mp] bots present: ", bot_count, " (want 5)")
+				if bot_count != 5:
+					_fail("bots did not sync (count=%d)" % bot_count)
 					return true
 				_phase = 3
 				_phase_time = 0.0

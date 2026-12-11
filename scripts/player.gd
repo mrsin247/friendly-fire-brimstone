@@ -448,12 +448,14 @@ func _physics_process(delta: float) -> void:
 	if crouching and input_enabled:
 		try_use_drain()
 	if global_position.y < -20.0:
+		# Fell in a pit / off the island: death + respawn (Net owns
+		# HP and the respawn timer in every mode).
 		var net := _get_net()
-		global_position = net.call("local_spawn_point") if net != null else SPAWN_POINT
-		velocity = Vector3.ZERO
-		var hud := _get_hud()
-		if hud != null:
-			hud.call("show_message", "Back from the void!", 2.0)
+		if net != null:
+			net.call("local_player_fell")
+		else:
+			global_position = SPAWN_POINT
+			velocity = Vector3.ZERO
 
 
 func _process(delta: float) -> void:

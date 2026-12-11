@@ -25,6 +25,10 @@ extends MultiplayerPeerExtension
 ## through only so _get_packet_mode() reports what the sender asked.
 
 const KEEPALIVE_INTERVAL: float = 20.0
+## v0.4: a connect attempt that never completes (no WiFi, DNS/TLS
+## hang) must surface a plain-words error instead of spinning
+## forever — Ben's HOST ROOM died silently this way on v0.3.
+const DEFAULT_CONNECT_TIMEOUT: float = 12.0
 
 # MultiplayerPeer itself only carries peer_connected/peer_disconnected;
 # connection lifecycle for the relay handshake is reported on these.
@@ -33,6 +37,7 @@ signal relay_failed
 signal relay_server_gone
 
 var last_error: String = ""
+var connect_timeout: float = DEFAULT_CONNECT_TIMEOUT
 
 var _ws: WebSocketPeer = null
 var _unique_id: int = 0
@@ -48,6 +53,7 @@ var _transfer_channel: int = 0
 var _transfer_mode: int = MultiplayerPeer.TRANSFER_MODE_RELIABLE
 var _refuse_new: bool = false
 var _last_ping_msec: int = 0
+var _connect_started_msec: int = 0
 
 
 ## Connect to a room on the relay. role is "host" or "join".
@@ -59,9 +65,10 @@ func connect_to_room(url: String, tls_options: TLSOptions = null) -> Error:
 	_ws.inbound_buffer_size = 1 << 20
 	_ws.outbound_buffer_size = 1 << 20
 	_ws.max_queued_packets = 4096
+	_connect_started_msec = Time.get_ticks_msec()
 	var err := _ws.connect_to_url(url, tls_options)
 	if err != OK:
-		last_error = "Could not start the connection (error %d)." % err
+		last_error = "Could not start the connection (error %d). Check your internet/WiFi and try again." % err
 	return err
 
 
@@ -116,6 +123,18 @@ func _poll() -> void:
 	if _ws == null:
 		return
 	_ws.poll()
+	# Connect timeout: socket stuck CONNECTING (or open with no
+	# welcome) past the deadline = plain-words failure, never a
+	# silent spin.
+	if not _welcomed and not _terminal_emitted and not _intentional_close \
+			and _connect_started_msec > 0 \
+			and Time.get_ticks_msec() - _connect_started_msec > int(connect_timeout * 1000.0):
+		_terminal_emitted = true
+		last_error = "Timed out reaching the relay. Check your internet/WiFi and try again."
+		_intentional_close = true
+		_ws.close()
+		emit_signal("relay_failed")
+		return
 	var state := _ws.get_ready_state()
 	if state == WebSocketPeer.STATE_OPEN:
 		while _ws.get_available_packet_count() > 0:
@@ -153,7 +172,11 @@ func _poll() -> void:
 		elif not _terminal_emitted:
 			_terminal_emitted = true
 			if last_error == "":
-				last_error = "Could not reach the relay. Check your connection and try again."
+				var reason := _ws.get_close_reason()
+				if reason != "":
+					last_error = reason
+				else:
+					last_error = "Could not reach the relay. Check your internet/WiFi and try again."
 			emit_signal("relay_failed")
 
 

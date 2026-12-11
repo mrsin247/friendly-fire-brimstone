@@ -1,31 +1,44 @@
 extends Node
-## Friendly Fire & Brimstone — multiplayer session manager (v0.3).
+## Friendly Fire & Brimstone — session manager (v0.3 multiplayer,
+## v0.4 bots + arena).
 ##
 ## Rooms + join codes over the Cloudflare relay (relay/worker.js).
 ## The room creator is Godot peer 1 (host); joiners are clients.
-## Host owns the roster, HP, death, and respawn. Movement is
-## client-authoritative (each player syncs its own transform at
-## 20 Hz, remote copies lerp to it) — right-sized for friends with
-## a room code; a modified client could cheat, and that is an
-## accepted v0.3 tradeoff. Firebase profiles/XP/friends come later.
+## Host owns the roster, HP, death, respawn — and the bots: bots
+## are simulated on the host (and in solo) and broadcast to clients
+## as puppets. Movement is client-authoritative (each player syncs
+## its own transform at 20 Hz, remote copies lerp to it) — right-
+## sized for friends with a room code. Firebase comes later.
 ##
-## Boot state is SOLO, exactly like v0.2: one local player, no
-## network. Hosting/joining swaps the solo player for the room's
-## roster; leaving (or the host leaving) swaps back to solo.
+## Boot state is SOLO with bots roaming the arena. Hosting/joining
+## swaps the solo player for the room's roster; leaving (or the
+## host leaving) swaps back to solo. Falling in a pit or off the
+## island is death + respawn in every mode.
 ##
 ## RPC surface (all on this node, same path on every peer):
 ##   register_name   client -> host   (any_peer, reliable)
 ##   report_hit_rpc  client -> host   (any_peer, reliable)
+##   report_bot_hit_rpc client -> host (any_peer, reliable)
+##   report_fell_rpc client -> host   (any_peer, reliable)
 ##   sync_state      player -> all    (any_peer, unreliable)
 ##   shot_fired      player -> all    (any_peer, unreliable)
 ##   roster_updated  host -> all      (authority, call_local)
 ##   player_damaged  host -> all      (authority, call_local)
 ##   player_died     host -> all      (authority, call_local)
 ##   player_respawned host -> all     (authority, call_local)
+##   bot_state       host -> clients  (authority, unreliable)
+##   bot_damaged     host -> all      (authority, call_local)
+##   bot_died        host -> all      (authority, call_local)
+##   bot_respawned   host -> all      (authority, call_local)
+##   bot_shot_fired  host -> clients  (authority, unreliable)
 ##   join_rejected   host -> client   (authority, reliable)
+##
+## Attacker ids in death/damage events: positive = player peer id,
+## negative = bot (-bot_id), -99 = the pit.
 
 const RelayPeer := preload("res://scripts/relay_peer.gd")
 const PlayerScene := preload("res://player.tscn")
+const WeaponFx := preload("res://scripts/weapon.gd")
 
 const RELAY_BASE := "wss://friendly-fire-relay.benmiller8291.workers.dev/room/"
 
@@ -34,21 +47,23 @@ const RELAY_BASE := "wss://friendly-fire-relay.benmiller8291.workers.dev/room/"
 ## defaults: the deployed relay over wss with standard TLS.
 var relay_base: String = RELAY_BASE
 var tls_options: TLSOptions = null
-const GAME_VERSION := "0.3"
+var connect_timeout: float = 12.0 # s before "timed out" error surfaces
+const GAME_VERSION := "0.4"
 const MAX_PLAYERS := 8
 const SYNC_INTERVAL := 0.05 # 20 Hz transform sync
+const BOT_SYNC_INTERVAL := 0.1 # 10 Hz bot state broadcast
 const RESPAWN_TIME := 3.0
 const DAMAGE_BODY := 24 # Gem's assault-rifle body damage
 const DAMAGE_HEAD := 38 # Gem's assault-rifle headshot damage
 const CODE_ALPHABET := "ABCDEFGHJKMNPQRSTUVWXYZ23456789" # no 0/O/1/I/L
 
-# Spawn points on the cross roads around the cul-de-sac, clear of
-# houses. Index 0 is the v0.2 solo spawn.
+# Spawn points spread around the arena (streets, ring, mall front),
+# clear of pits and house footprints. Index 0 is the solo spawn.
 const SPAWN_POINTS: Array[Vector3] = [
-	Vector3(0, 2, 14), Vector3(0, 2, -14),
-	Vector3(14, 2, 0), Vector3(-14, 2, 0),
-	Vector3(0, 2, 44), Vector3(0, 2, -44),
-	Vector3(44, 2, 0), Vector3(-44, 2, 0),
+	Vector3(0, 2, 14), Vector3(0, 2, -56),
+	Vector3(70, 2, 0), Vector3(-70, 2, 0),
+	Vector3(56, 2, 56), Vector3(-56, 2, -56),
+	Vector3(56, 2, -30), Vector3(-56, 2, 38),
 ]
 # Player colors from Gem's palette + readable extras.
 const PLAYER_COLORS: Array[Color] = [
@@ -65,7 +80,7 @@ const PLAYER_COLORS: Array[Color] = [
 enum Mode { SOLO, CONNECTING, HOST, CLIENT }
 
 signal session_changed
-signal status_message(text: String)
+signal status_message(text: String, is_error: bool)
 
 var mode: int = Mode.SOLO
 var room_code: String = ""
@@ -77,18 +92,22 @@ var _pending_role: String = ""
 var _pending_code: String = ""
 var _host_attempts: int = 0
 var _sync_timer: float = 0.0
+var _bot_sync_timer: float = 0.0
 var _register_resend_timer: float = -1.0
 var _roster_resend_timer: float = -1.0
-var _respawn_timers: Dictionary = {} # host only: peer_id -> seconds left
+var _respawn_timers: Dictionary = {} # solo/host: peer_id -> seconds left
 
 @onready var _players_root: Node3D = get_parent().get_node("Players")
+@onready var _bots: Node3D = get_parent().get_node("Bots")
 
 
 func _ready() -> void:
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	_bots.call("setup", self)
 	_reset_roster_solo()
 	_reconcile_players()
+	_bots.call("start_simulated") # solo arena: bots roam from boot
 	_refresh_hud()
 
 
@@ -147,7 +166,7 @@ func join_room(code: String, p_name: String) -> void:
 	_pending_role = "join"
 	_pending_code = code.strip_edges().to_upper()
 	if _pending_code.length() < 4:
-		status_message.emit("Enter the 4-letter room code first.")
+		status_message.emit("Enter the 4-letter room code first.", true)
 		return
 	_connect()
 
@@ -155,17 +174,24 @@ func join_room(code: String, p_name: String) -> void:
 func leave_session() -> void:
 	if mode == Mode.SOLO:
 		return
-	_cleanup_to_solo("Left the room. Solo play.")
+	if mode == Mode.CONNECTING:
+		_cleanup_to_solo("Cancelled. Solo play with bots.", false)
+		return
+	_cleanup_to_solo("Left the room. Solo play with bots.", false)
 
 
 func _connect() -> void:
 	mode = Mode.CONNECTING
 	_peer = RelayPeer.new()
+	_peer.set("connect_timeout", connect_timeout)
 	_peer.relay_connected.connect(_on_connected)
 	_peer.relay_failed.connect(_on_connect_failed)
 	_peer.relay_server_gone.connect(_on_server_disconnected)
 	var url := relay_base + _pending_code + "?role=" + _pending_role
-	status_message.emit("Connecting...")
+	if _pending_role == "host":
+		status_message.emit("Hosting: connecting to the relay...", false)
+	else:
+		status_message.emit("Joining room %s: connecting to the relay..." % _pending_code, false)
 	session_changed.emit()
 	# Start the socket BEFORE handing the peer to SceneMultiplayer:
 	# it rejects peers whose status is still DISCONNECTED.
@@ -182,22 +208,26 @@ func _on_connected() -> void:
 		mode = Mode.HOST
 		roster = {1: _fresh_entry(local_name, 0, 0)}
 		_reconcile_players()
+		_bots.call("start_simulated") # host simulates the bots
 		_refresh_hud()
-		status_message.emit("Hosting room %s — share the code!" % room_code)
+		status_message.emit("Hosting room %s — share the code!" % room_code, false)
 		_hud_message("Room %s — share the code!" % room_code)
 	else:
 		mode = Mode.CLIENT
 		roster = {}
+		_bots.call("start_puppets") # host's bots arrive via bot_state
 		rpc_id(1, "register_name", local_name, GAME_VERSION)
 		# Insurance: SceneMultiplayer can drop the first packet from a
 		# freshly joined peer; register_name is idempotent on the host.
 		_register_resend_timer = 1.0
-		status_message.emit("Connected — joining room %s..." % room_code)
+		status_message.emit("Connected — joining room %s..." % room_code, false)
 	session_changed.emit()
 
 
 func _on_connect_failed() -> void:
-	var msg := _peer.last_error if _peer != null else "Connection failed."
+	var msg := _peer.last_error if _peer != null else ""
+	if msg == "":
+		msg = "Could not reach the relay. Check your internet/WiFi and try again."
 	# Host code collision: quietly roll a new code and retry.
 	if _pending_role == "host" and msg.contains("already taken") and _host_attempts < 5:
 		_host_attempts += 1
@@ -206,16 +236,16 @@ func _on_connect_failed() -> void:
 		_peer = null
 		_connect()
 		return
-	_cleanup_to_solo(msg)
+	_cleanup_to_solo(msg, true)
 
 
 func _on_server_disconnected() -> void:
 	if mode == Mode.SOLO:
 		return
-	_cleanup_to_solo("The host left — back to solo play.")
+	_cleanup_to_solo("The host left — back to solo play with bots.", true)
 
 
-func _cleanup_to_solo(msg: String) -> void:
+func _cleanup_to_solo(msg: String, is_error: bool) -> void:
 	multiplayer.multiplayer_peer = null
 	_peer = null
 	mode = Mode.SOLO
@@ -224,9 +254,10 @@ func _cleanup_to_solo(msg: String) -> void:
 	_clear_players()
 	_reset_roster_solo()
 	_reconcile_players()
+	_bots.call("start_simulated")
 	_refresh_hud()
 	if msg != "":
-		status_message.emit(msg)
+		status_message.emit(msg, is_error)
 		_hud_message(msg)
 	session_changed.emit()
 
@@ -260,7 +291,7 @@ func _on_peer_disconnected(id: int) -> void:
 	roster.erase(id)
 	_respawn_timers.erase(id)
 	_broadcast_roster()
-	status_message.emit("%s left the room." % gone_name)
+	status_message.emit("%s left the room." % gone_name, false)
 	_hud_message("%s left" % gone_name)
 
 
@@ -317,13 +348,13 @@ func register_name(p_name: String, version: String) -> void:
 		roster[sender]["name"] = _sanitize_name(p_name)
 	_broadcast_roster()
 	if first_time:
-		status_message.emit("%s joined the room." % roster[sender]["name"])
+		status_message.emit("%s joined the room." % roster[sender]["name"], false)
 		_hud_message("%s joined!" % roster[sender]["name"])
 
 
 @rpc("authority", "call_remote", "reliable")
 func join_rejected(reason: String) -> void:
-	_cleanup_to_solo(reason)
+	_cleanup_to_solo(reason, true)
 
 
 # ------------------------------------------------------------ spawning
@@ -374,7 +405,12 @@ func _process(delta: float) -> void:
 			if me != null and bool(me.get("alive")):
 				rpc("sync_state", me.global_position, me.rotation.y,
 					me.call("get_pitch"), bool(me.get("crouching")))
-	if mode == Mode.HOST and not _respawn_timers.is_empty():
+	if mode == Mode.HOST:
+		_bot_sync_timer -= delta
+		if _bot_sync_timer <= 0.0:
+			_bot_sync_timer = BOT_SYNC_INTERVAL
+			rpc("bot_state", _bots.call("get_state_array"))
+	if (mode == Mode.HOST or mode == Mode.SOLO) and not _respawn_timers.is_empty():
 		var done: Array = []
 		for pid in _respawn_timers:
 			_respawn_timers[pid] = float(_respawn_timers[pid]) - delta
@@ -415,17 +451,62 @@ func _apply_hit(attacker_id: int, victim_id: int, headshot: bool) -> void:
 		return
 	if not bool(roster[attacker_id].get("alive", false)):
 		return
+	_damage_player(victim_id, DAMAGE_HEAD if headshot else DAMAGE_BODY, attacker_id)
+
+
+## Solo/host authority: damage a player (attacker: peer id, -bot_id,
+## or -99 for the pit). Broadcasts in multiplayer, applies directly
+## in solo.
+func _damage_player(victim_id: int, dmg: int, attacker_id: int) -> void:
+	if mode != Mode.SOLO and mode != Mode.HOST:
+		return
+	if not roster.has(victim_id):
+		return
 	if not bool(roster[victim_id].get("alive", false)):
 		return
-	var dmg := DAMAGE_HEAD if headshot else DAMAGE_BODY
 	var hp: int = maxi(0, int(roster[victim_id].get("hp", 100)) - dmg)
 	roster[victim_id]["hp"] = hp
-	rpc("player_damaged", victim_id, hp, attacker_id)
+	if mode == Mode.HOST:
+		rpc("player_damaged", victim_id, hp, attacker_id)
+	else:
+		player_damaged(victim_id, hp, attacker_id)
 	if hp <= 0:
 		roster[victim_id]["alive"] = false
 		_respawn_timers[victim_id] = RESPAWN_TIME
-		rpc("player_died", victim_id, attacker_id)
-		_broadcast_roster()
+		if mode == Mode.HOST:
+			rpc("player_died", victim_id, attacker_id)
+			_broadcast_roster()
+		else:
+			player_died(victim_id, attacker_id)
+
+
+## Bots manager reports a bot shot a player (solo/host simulation).
+func apply_bot_damage_to_player(victim_peer: int, dmg: int, bot_id: int) -> void:
+	_damage_player(victim_peer, dmg, -bot_id)
+
+
+## Local player fell in a pit / off the island: death + respawn.
+func local_player_fell() -> void:
+	var me := get_local_player()
+	if me != null:
+		# Park the body at spawn right away so the fall stops;
+		# death/respawn events drive HP and visibility.
+		me.global_position = local_spawn_point()
+		me.velocity = Vector3.ZERO
+	if mode == Mode.CLIENT:
+		if me != null:
+			me.call("set_hp", 0)
+			me.call("set_dead", true)
+		rpc_id(1, "report_fell_rpc")
+	else:
+		_damage_player(_my_id(), 9999, -99)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func report_fell_rpc() -> void:
+	if mode != Mode.HOST:
+		return
+	_damage_player(multiplayer.get_remote_sender_id(), 9999, -99)
 
 
 @rpc("authority", "call_local", "reliable")
@@ -435,6 +516,14 @@ func player_damaged(victim_id: int, hp: int, _attacker_id: int) -> void:
 	var node := get_player_node(victim_id)
 	if node != null:
 		node.call("set_hp", hp)
+
+
+func _attacker_name(attacker_id: int) -> String:
+	if attacker_id == -99:
+		return "the pit"
+	if attacker_id < 0:
+		return "BOT-%d" % -attacker_id
+	return String(roster.get(attacker_id, {}).get("name", "Player"))
 
 
 @rpc("authority", "call_local", "reliable")
@@ -447,9 +536,12 @@ func player_died(victim_id: int, attacker_id: int) -> void:
 		node.call("set_hp", 0)
 		node.call("set_dead", true)
 	var victim_name := String(roster.get(victim_id, {}).get("name", "Player"))
-	var attacker_name := String(roster.get(attacker_id, {}).get("name", "Player"))
+	var attacker_name := _attacker_name(attacker_id)
 	if victim_id == _my_id():
-		_hud_message("Dropped by %s! Respawning..." % attacker_name)
+		if attacker_id == -99:
+			_hud_message("Into the pit! Respawning...")
+		else:
+			_hud_message("Dropped by %s! Respawning..." % attacker_name)
 	elif attacker_id == _my_id():
 		_hud_message("You dropped %s!" % victim_name)
 	else:
@@ -464,14 +556,18 @@ func _respawn_player(peer_id: int) -> void:
 	roster[peer_id]["spawn"] = spawn_idx
 	roster[peer_id]["hp"] = 100
 	roster[peer_id]["alive"] = true
-	rpc("player_respawned", peer_id, SPAWN_POINTS[spawn_idx])
-	_broadcast_roster()
+	if mode == Mode.HOST:
+		rpc("player_respawned", peer_id, SPAWN_POINTS[spawn_idx])
+		_broadcast_roster()
+	else:
+		player_respawned(peer_id, SPAWN_POINTS[spawn_idx])
 
 
 func _pick_respawn_index(peer_id: int) -> int:
-	# Spawn farthest from the nearest living enemy.
+	# Spawn farthest from the nearest living enemy (players + bots).
 	var best_idx := 0
 	var best_dist := -1.0
+	var bot_positions: Array = _bots.call("get_bot_positions")
 	for i in SPAWN_POINTS.size():
 		var nearest := INF
 		for pid in roster:
@@ -480,6 +576,8 @@ func _pick_respawn_index(peer_id: int) -> int:
 			var node := get_player_node(int(pid))
 			if node != null:
 				nearest = minf(nearest, SPAWN_POINTS[i].distance_to(node.global_position))
+		for bp in bot_positions:
+			nearest = minf(nearest, SPAWN_POINTS[i].distance_to(bp))
 		if nearest > best_dist:
 			best_dist = nearest
 			best_idx = i
@@ -508,17 +606,101 @@ func notify_shot(from: Vector3, to: Vector3, hit_player: bool) -> void:
 
 @rpc("any_peer", "call_remote", "unreliable")
 func shot_fired(from: Vector3, to: Vector3, hit_player: bool) -> void:
-	var me := get_local_player()
-	if me != null:
-		var gun: Node = me.get_node_or_null("Head/GunPivot")
-		if gun != null:
-			gun.call("_spawn_tracer", from, to)
+	WeaponFx.spawn_tracer(get_parent(), from, to, Color(1.0, 0.82, 0.2), 0.09)
 	var map: Node = get_parent().get_node_or_null("Map")
 	if map != null:
 		if hit_player:
 			map.call("spawn_word", to, "OW!", Color(1.0, 0.435, 0.38))
 		else:
 			map.call("spawn_word", to, "PING!", Color(0.4, 0.95, 1.0))
+
+
+# ------------------------------------------------------------------ bots
+
+## Called by the local weapon when its ray hits a bot.
+func report_bot_hit(bot_id: int, headshot: bool) -> void:
+	if mode == Mode.CLIENT:
+		rpc_id(1, "report_bot_hit_rpc", bot_id, headshot)
+	else:
+		_apply_bot_hit(_my_id(), bot_id, headshot)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func report_bot_hit_rpc(bot_id: int, headshot: bool) -> void:
+	if mode != Mode.HOST:
+		return
+	_apply_bot_hit(multiplayer.get_remote_sender_id(), bot_id, headshot)
+
+
+func _apply_bot_hit(attacker_id: int, bot_id: int, headshot: bool) -> void:
+	if mode != Mode.SOLO and mode != Mode.HOST:
+		return
+	if roster.has(attacker_id) and not bool(roster[attacker_id].get("alive", false)):
+		return
+	var result: Array = _bots.call("apply_damage", bot_id,
+		DAMAGE_HEAD if headshot else DAMAGE_BODY, attacker_id)
+	if result.is_empty():
+		return
+	var hp := int(result[0])
+	var alive := bool(result[1])
+	if mode == Mode.HOST:
+		rpc("bot_damaged", bot_id, hp, attacker_id)
+		if not alive:
+			rpc("bot_died", bot_id, attacker_id)
+	else:
+		bot_damaged(bot_id, hp, attacker_id)
+		if not alive:
+			bot_died(bot_id, attacker_id)
+
+
+@rpc("authority", "call_remote", "unreliable")
+func bot_state(state: Array) -> void:
+	_bots.call("apply_state", state)
+
+
+@rpc("authority", "call_local", "reliable")
+func bot_damaged(bot_id: int, hp: int, _attacker_id: int) -> void:
+	if mode == Mode.CLIENT:
+		_bots.call("apply_bot_damaged", bot_id, hp)
+
+
+@rpc("authority", "call_local", "reliable")
+func bot_died(bot_id: int, attacker_id: int) -> void:
+	if mode == Mode.CLIENT:
+		_bots.call("apply_bot_damaged", bot_id, 0)
+	if attacker_id == _my_id():
+		_hud_message("You dropped BOT-%d!" % bot_id)
+	elif attacker_id == -99:
+		_hud_message("BOT-%d fell in a pit!" % bot_id)
+
+
+@rpc("authority", "call_local", "reliable")
+func bot_respawned(bot_id: int, pos: Vector3) -> void:
+	if mode == Mode.CLIENT:
+		_bots.call("apply_bot_respawned", bot_id, pos)
+
+
+@rpc("authority", "call_remote", "unreliable")
+func bot_shot_fired(from: Vector3, to: Vector3, hit_player: bool) -> void:
+	_bots.call("spawn_remote_tracer", from, to, hit_player)
+
+
+## Bots manager events (solo/host simulation side).
+func notify_bot_shot(from: Vector3, to: Vector3, hit_player: bool) -> void:
+	if mode == Mode.HOST:
+		rpc("bot_shot_fired", from, to, hit_player)
+
+
+func on_bot_respawned(bot_id: int, pos: Vector3) -> void:
+	if mode == Mode.HOST:
+		rpc("bot_respawned", bot_id, pos)
+
+
+func on_bot_died(bot_id: int, attacker_id: int) -> void:
+	if mode == Mode.HOST:
+		rpc("bot_died", bot_id, attacker_id)
+	elif mode == Mode.SOLO:
+		bot_died(bot_id, attacker_id)
 
 
 # ----------------------------------------------------------------- hud

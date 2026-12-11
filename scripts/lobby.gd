@@ -22,6 +22,8 @@ var _join_row: HBoxContainer = null
 var _room_info: Label = null
 var _status_label: Label = null
 var _was_connecting: bool = false
+var _connecting_since: float = 0.0
+var _connecting_text: String = ""
 
 
 func _ready() -> void:
@@ -94,8 +96,9 @@ func _build() -> void:
 	_room_info.visible = false
 	vbox.add_child(_room_info)
 
-	_status_label = _label("", 17, Color(0.75, 0.80, 0.90))
+	_status_label = _label("", 19, Color(0.85, 0.90, 1.0))
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.custom_minimum_size = Vector2(0, 52)
 	vbox.add_child(_status_label)
 
 	_leave_button = _button("LEAVE ROOM", 22)
@@ -180,9 +183,30 @@ func _on_leave_pressed() -> void:
 		_net.call("leave_session")
 
 
-func _on_status_message(text: String) -> void:
-	if _status_label != null:
-		_status_label.text = text
+func _on_status_message(text: String, is_error: bool = false) -> void:
+	if _status_label == null:
+		return
+	# Errors stay on screen in coral until the next attempt —
+	# plain words, never a silent spin (v0.4).
+	_status_label.add_theme_color_override("font_color",
+		Color(1.0, 0.55, 0.45) if is_error else Color(0.85, 0.90, 1.0))
+	_status_label.text = text
+	if _net != null and int(_net.get("mode")) == 1: # CONNECTING
+		_connecting_text = text
+		_connecting_since = Time.get_ticks_msec() / 1000.0
+
+
+func _process(_delta: float) -> void:
+	# Visible connecting state with elapsed seconds, so a hung
+	# connection is obviously hung (and CANCEL is right there).
+	if not visible or _net == null or _status_label == null:
+		return
+	if int(_net.get("mode")) != 1: # not CONNECTING
+		return
+	var elapsed := Time.get_ticks_msec() / 1000.0 - _connecting_since
+	var dots := ".".repeat(1 + int(elapsed * 2.0) % 3)
+	var base := _connecting_text if _connecting_text != "" else "Connecting to the relay"
+	_status_label.text = "%s%s  (%ds)" % [base.trim_suffix("..."), dots, int(elapsed)]
 
 
 func _on_session_changed() -> void:
@@ -212,7 +236,10 @@ func _refresh() -> void:
 	_host_button.disabled = connecting
 	_join_button.disabled = connecting
 	_code_edit.editable = not connecting
-	_leave_button.visible = in_session
+	# While connecting, LEAVE becomes CANCEL so a hung attempt can
+	# be backed out of immediately.
+	_leave_button.visible = in_session or connecting
+	_leave_button.text = "CANCEL" if connecting else "LEAVE ROOM"
 	_room_info.visible = in_session
 	if in_session:
 		var lines: Array[String] = []

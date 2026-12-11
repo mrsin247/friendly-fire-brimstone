@@ -6,11 +6,14 @@ extends CanvasLayer
 
 var _msg_timer := 0.0
 var _hit_timer := 0.0
+var _hurt_timer := 0.0
+var _last_hp := 100
+var _hurt_rect: ColorRect = null
 var _room_label: Label = null
 var _online_button: Button = null
 
 const HELP_KEYBOARD := "WASD move    SHIFT sprint    C crouch    SPACE jump    V camera    CLICK fire    R reload    E use drain    TAB lobby    ESC release mouse"
-const HELP_TOUCH := "LEFT STICK move    DRAG right side to look    FIRE shoot    JUMP jump    CAM switch view    SPRINT hold    CROUCH toggle"
+const HELP_TOUCH := "LEFT STICK move    DRAG right side to look    FIRE shoot    JUMP jump    CAM switch view    RUN sprint    CRCH crouch"
 const HELP_GAMEPAD := "LEFT STICK move    RIGHT STICK look    RT fire    A jump    X use drain    B reload    Y camera    LB sprint    RB crouch    START lobby"
 
 @onready var health_label: Label = $HealthLabel
@@ -23,6 +26,17 @@ const HELP_GAMEPAD := "LEFT STICK move    RIGHT STICK look    RT fire    A jump 
 @onready var help_label: Label = $HelpLabel
 
 func _ready() -> void:
+	# HUD labels must never eat touches meant for look/buttons.
+	for child in get_children():
+		if child is Label:
+			(child as Label).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# Red hurt flash when HP drops (bot fire included).
+	_hurt_rect = ColorRect.new()
+	_hurt_rect.color = Color(0.85, 0.1, 0.1, 0.0)
+	_hurt_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hurt_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_hurt_rect)
+	move_child(_hurt_rect, 0)
 	set_health(100)
 	set_ammo(30, 30, false)
 	set_mode(0)
@@ -74,6 +88,9 @@ func set_online_button_text(text: String) -> void:
 func set_health(value: int) -> void:
 	if health_label != null:
 		health_label.text = "HP %d" % value
+	if value < _last_hp:
+		_hurt_timer = 0.35
+	_last_hp = value
 
 func set_ammo(mag: int, mag_size: int, reloading: bool) -> void:
 	if ammo_label == null:
@@ -106,11 +123,14 @@ func show_message(text: String, duration: float = 3.0) -> void:
 	message_label.text = text
 	_msg_timer = duration
 
-func flash_hit() -> void:
+func flash_hit(headshot: bool = false) -> void:
 	if hit_marker == null:
 		return
 	hit_marker.visible = true
-	_hit_timer = 0.15
+	hit_marker.add_theme_font_size_override("font_size", 44 if headshot else 36)
+	hit_marker.add_theme_color_override("font_color",
+		Color(1.0, 0.85, 0.25) if headshot else Color(1.0, 0.435, 0.38))
+	_hit_timer = 0.28
 
 func play_transition(duration: float) -> void:
 	if fade_rect == null:
@@ -128,3 +148,9 @@ func _process(delta: float) -> void:
 		_hit_timer -= delta
 		if _hit_timer <= 0.0:
 			hit_marker.visible = false
+	if _hurt_rect != null:
+		if _hurt_timer > 0.0:
+			_hurt_timer -= delta
+			_hurt_rect.color.a = 0.32 * clampf(_hurt_timer / 0.35, 0.0, 1.0)
+		else:
+			_hurt_rect.color.a = 0.0
