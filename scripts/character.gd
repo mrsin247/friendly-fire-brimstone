@@ -61,6 +61,10 @@ var _run_amt: float = 0.0
 var _aim_amt: float = 0.0
 var _crouch_amt: float = 0.0
 var _dead: bool = false
+var _held_gun: Node3D = null # current gun in the right hand
+var _hand_y: float = -0.65
+var _weapon_id: String = "ar"
+var _swing_timer: float = 0.0
 
 
 func setup(p_kind: String) -> void:
@@ -168,20 +172,59 @@ func _pivot(parent: Node3D, pos: Vector3, p_name: String) -> Node3D:
 	return p
 
 
-## Chunky rifle in the right hand. Parent is the right-arm pivot;
-## rotated so the barrel runs along the arm and points forward
-## when the arm raises into the aim pose.
+## Gun in the right hand (v0.6: rifle / handgun / machine gun
+## variants so remote players and bots show what they're holding).
+## Parent is the right-arm pivot; rotated so the barrel runs along
+## the arm and points forward when the arm raises into the aim pose.
 func _build_rifle(arm_r: Node3D, hand_y: float) -> void:
+	_hand_y = hand_y
+	_build_held_weapon(_weapon_id)
+
+
+func set_weapon(id: String) -> void:
+	_weapon_id = id
+	if _arm_r != null:
+		_build_held_weapon(id)
+
+
+func _build_held_weapon(id: String) -> void:
+	if _held_gun != null:
+		_arm_r.remove_child(_held_gun)
+		_held_gun.queue_free()
 	var gun := Node3D.new()
 	gun.name = "Rifle"
-	gun.position = Vector3(0.0, hand_y, -0.02)
+	gun.position = Vector3(0.0, _hand_y, -0.02)
 	gun.rotation.x = -PI * 0.5
-	arm_r.add_child(gun)
-	_box(gun, Vector3(0, 0, 0), Vector3(0.09, 0.14, 0.55), GUNMETAL)
-	_box(gun, Vector3(0, 0.02, -0.42), Vector3(0.05, 0.05, 0.32), GUNMETAL)
-	_box(gun, Vector3(0, -0.13, 0.04), Vector3(0.06, 0.18, 0.10), GUNMETAL)
-	_box(gun, Vector3(0, -0.02, 0.33), Vector3(0.08, 0.13, 0.14), Color(0.45, 0.30, 0.18))
-	_box(gun, Vector3(0, 0.10, -0.05), Vector3(0.04, 0.06, 0.12), B_TIE, Vector3.ZERO, false)
+	_arm_r.add_child(gun)
+	_held_gun = gun
+	match id:
+		"handgun":
+			_box(gun, Vector3(0, 0.02, -0.04), Vector3(0.055, 0.09, 0.34), GUNMETAL)
+			_box(gun, Vector3(0, -0.08, 0.08), Vector3(0.05, 0.15, 0.09),
+				Color(0.45, 0.30, 0.18))
+			_box(gun, Vector3(0, 0.085, -0.18), Vector3(0.02, 0.04, 0.03), B_TIE,
+				Vector3.ZERO, false)
+		"mg":
+			_box(gun, Vector3(0, 0, 0.02), Vector3(0.12, 0.18, 0.72), GUNMETAL)
+			_box(gun, Vector3(0, 0.02, -0.55), Vector3(0.07, 0.07, 0.36), GUNMETAL)
+			_box(gun, Vector3(0, -0.02, 0.44), Vector3(0.10, 0.15, 0.16),
+				Color(0.45, 0.30, 0.18))
+			_box(gun, Vector3(0, 0.14, -0.02), Vector3(0.04, 0.06, 0.30), GUNMETAL)
+			_cyl(gun, Vector3(0, -0.17, -0.02), 0.13, 0.09, B_TIE,
+				Vector3(0, 0, PI * 0.5))
+		_: # assault rifle
+			_box(gun, Vector3(0, 0, 0), Vector3(0.09, 0.14, 0.55), GUNMETAL)
+			_box(gun, Vector3(0, 0.02, -0.42), Vector3(0.05, 0.05, 0.32), GUNMETAL)
+			_box(gun, Vector3(0, -0.13, 0.04), Vector3(0.06, 0.18, 0.10), GUNMETAL)
+			_box(gun, Vector3(0, -0.02, 0.33), Vector3(0.08, 0.13, 0.14),
+				Color(0.45, 0.30, 0.18))
+			_box(gun, Vector3(0, 0.10, -0.05), Vector3(0.04, 0.06, 0.12), B_TIE,
+				Vector3.ZERO, false)
+
+
+## Melee swing: right arm chops across (damage lives in player.gd).
+func melee_swing() -> void:
+	_swing_timer = 0.28
 
 
 # ------------------------------------------------------------ Brick
@@ -340,19 +383,23 @@ func _build_mags() -> void:
 # ------------------------------------------------------------ animation
 
 ## Procedural pose. speed = horizontal m/s, aiming = gun up,
-## pitch = look pitch (rad, +up). Call every frame.
+## pitch = look pitch (rad, +up), ads = 0..1 aim-down-sights.
+## Call every frame.
 func animate(delta: float, speed: float, aiming: bool, crouching: bool,
-		pitch: float) -> void:
+		pitch: float, ads: float = 0.0) -> void:
 	if _root == null or _dead:
 		return
 	_time += delta
 	var run_target := clampf(speed / 6.5, 0.0, 1.0)
 	_run_amt = move_toward(_run_amt, run_target, delta * 6.0)
+	# Sprint (L3 run, ~11 m/s): bigger strides, harder arm pump,
+	# more forward lean — a jog/run cycle distinct from the walk.
+	var sprint_amt := clampf((speed - 7.5) / 3.5, 0.0, 1.0)
 	_aim_amt = move_toward(_aim_amt, 1.0 if aiming else 0.0, delta * 8.0)
 	_crouch_amt = move_toward(_crouch_amt, 1.0 if crouching else 0.0, delta * 8.0)
 	if speed > 0.3:
 		_phase += delta * (3.0 + speed * 1.55)
-	var swing := sin(_phase) * 0.78 * _run_amt
+	var swing := sin(_phase) * (0.78 + 0.35 * sprint_amt) * _run_amt
 	var k := 1.0 - exp(-14.0 * delta)
 	_leg_l.rotation.x = lerpf(_leg_l.rotation.x, swing, k)
 	_leg_r.rotation.x = lerpf(_leg_r.rotation.x, -swing, k)
@@ -360,23 +407,33 @@ func animate(delta: float, speed: float, aiming: bool, crouching: bool,
 	# Mags' mech arm swings heavier, with a phase lag.
 	var mech_lag := 0.6 if kind == "mags" else 0.0
 	var mech_amp := 1.25 if kind == "mags" else 1.0
-	var arm_l_swing := sin(_phase - mech_lag) * 0.62 * mech_amp * _run_amt
-	var arm_r_swing := -sin(_phase) * 0.62 * _run_amt
+	var arm_l_swing := sin(_phase - mech_lag) * (0.62 + 0.38 * sprint_amt) * mech_amp * _run_amt
+	var arm_r_swing := -sin(_phase) * (0.62 + 0.38 * sprint_amt) * _run_amt
 	var idle_sway := sin(_time * 1.8) * 0.04
 	var arm_l_x := lerpf(arm_l_swing + idle_sway, 1.02 + pitch * 0.8, _aim_amt)
 	var arm_r_x := lerpf(arm_r_swing - idle_sway, 1.22 + pitch * 0.8, _aim_amt)
+	# ADS: both arms come up to the sight line, head tucks in.
+	arm_l_x = lerpf(arm_l_x, 1.30 + pitch * 0.85, ads)
+	arm_r_x = lerpf(arm_r_x, 1.38 + pitch * 0.85, ads)
+	# Melee swing chops the right arm across the body.
+	var swing_arc := 0.0
+	if _swing_timer > 0.0:
+		_swing_timer -= delta
+		swing_arc = sin((1.0 - clampf(_swing_timer / 0.28, 0.0, 1.0)) * PI)
+		arm_r_x = lerpf(arm_r_x, 1.9, swing_arc)
 	_arm_l.rotation.x = lerpf(_arm_l.rotation.x, arm_l_x, k)
 	_arm_r.rotation.x = lerpf(_arm_r.rotation.x, arm_r_x, k)
 	_arm_l.rotation.z = lerpf(_arm_l.rotation.z, lerpf(0.10, -0.15, _aim_amt), k)
-	_arm_r.rotation.z = lerpf(_arm_r.rotation.z, lerpf(-0.10, 0.10, _aim_amt), k)
+	_arm_r.rotation.z = lerpf(_arm_r.rotation.z,
+		lerpf(-0.10, 0.10, _aim_amt) + swing_arc * 0.9, k)
 	# Bob, lean, crouch squash.
-	var bob := absf(sin(_phase)) * 0.055 * _run_amt \
+	var bob := absf(sin(_phase)) * (0.055 + 0.045 * sprint_amt) * _run_amt \
 		+ sin(_time * 2.0) * 0.012 * (1.0 - _run_amt)
 	_root.position.y = bob - _crouch_amt * 0.30
 	# rotation.x positive leans the top backward (+Z); forward
 	# lean and look-down are negative, look-up positive.
 	_torso.rotation.x = lerpf(_torso.rotation.x,
-		-(0.14 * _run_amt + 0.38 * _crouch_amt), k)
+		-(0.14 * _run_amt + 0.22 * sprint_amt + 0.38 * _crouch_amt), k)
 	_head.rotation.x = lerpf(_head.rotation.x,
 		pitch * 0.55 * _aim_amt + 0.10 * _run_amt, k)
 	if kind == "brick":

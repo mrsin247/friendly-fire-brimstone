@@ -6,14 +6,16 @@ const TouchButton := preload("res://scripts/touch_button.gd")
 ## mouse/keyboard and never sees this layer.
 ##
 ## Virtual joystick (left) + drag-to-look (right side) + action
-## buttons. Every control drives the SAME Input actions / player
-## methods as keyboard and gamepad — the joystick presses the
-## move_forward/move_back/move_left/move_right actions, FIRE presses
-## the "fire" action, and the other buttons call the same public
-## player/weapon methods the keyboard paths call. No parallel
-## movement logic anywhere.
+## buttons for everything on Ben's gamepad layout (v0.6: FIRE,
+## ADS hold, MELEE, SWAP, GRENADE hold-to-aim/release-to-throw,
+## JUMP, CAM, RLD, USE, RUN hold, CRCH). Every control drives
+## the SAME Input actions / player methods as keyboard and
+## gamepad. Hold buttons release through touch_button.gd's
+## global touch-index tracking, so sliding a finger off a
+## button can never latch fire/ADS/sprint/grenade on.
 
 var _is_touch: bool = false
+var _joystick: TouchJoystick = null
 
 
 ## Players spawn dynamically now (solo / host / join), so resolve the
@@ -29,21 +31,41 @@ func _get_weapon() -> Node:
 	return p.get_node_or_null("Head/GunPivot")
 
 
-## Lobby hides the touch layer while it is open.
+## Lobby/controls screen hide the touch layer while open.
+## Force-release every held action so nothing latches across.
 func set_active(active: bool) -> void:
 	visible = active and _is_touch
+	if not active:
+		for action in ["fire", "ads", "sprint", "grenade",
+				"move_forward", "move_back", "move_left", "move_right"]:
+			Input.action_release(action)
+		if _joystick != null:
+			_joystick.reset()
 
 
 class TouchJoystick:
 	extends Control
 	## Fixed-center virtual stick. Dragging presses the four move
 	## actions with analog strength; releasing lets go of all four.
+	## Release is caught globally by touch index (slide-off safe).
 
 	const RADIUS := 105.0
 
 	var value: Vector2 = Vector2.ZERO
 	var _drag_id: int = -1
 	var _center: Vector2 = Vector2(140, 140)
+
+	func reset() -> void:
+		_drag_id = -1
+		value = Vector2.ZERO
+		_apply_actions()
+		queue_redraw()
+
+	func _input(event: InputEvent) -> void:
+		# Global release: finger lifts anywhere, stick lets go.
+		if event is InputEventScreenTouch and not event.pressed \
+				and event.index == _drag_id:
+			reset()
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventScreenTouch:
@@ -52,10 +74,7 @@ class TouchJoystick:
 					_drag_id = event.index
 					_update(event.position)
 			elif not event.pressed and event.index == _drag_id:
-				_drag_id = -1
-				value = Vector2.ZERO
-				_apply_actions()
-				queue_redraw()
+				reset()
 		elif event is InputEventScreenDrag and event.index == _drag_id:
 			_update(event.position)
 
@@ -91,9 +110,15 @@ class TouchLookArea:
 	extends Control
 	## Dragging anywhere here looks around, via the player's
 	## apply_look() — the same yaw/pitch path as the mouse.
+	## Release caught globally by touch index.
 
 	var _drag_id: int = -1
 	var _last: Vector2 = Vector2.ZERO
+
+	func _input(event: InputEvent) -> void:
+		if event is InputEventScreenTouch and not event.pressed \
+				and event.index == _drag_id:
+			_drag_id = -1
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventScreenTouch:
@@ -122,15 +147,15 @@ func _ready() -> void:
 
 
 func _build() -> void:
-	var joy := TouchJoystick.new()
-	joy.mouse_filter = Control.MOUSE_FILTER_STOP # intended: stick area
-	joy.anchor_top = 1.0
-	joy.anchor_bottom = 1.0
-	joy.offset_left = 24.0
-	joy.offset_top = -304.0
-	joy.offset_right = 304.0
-	joy.offset_bottom = -24.0
-	add_child(joy)
+	_joystick = TouchJoystick.new()
+	_joystick.mouse_filter = Control.MOUSE_FILTER_STOP # intended: stick area
+	_joystick.anchor_top = 1.0
+	_joystick.anchor_bottom = 1.0
+	_joystick.offset_left = 24.0
+	_joystick.offset_top = -304.0
+	_joystick.offset_right = 304.0
+	_joystick.offset_bottom = -24.0
+	add_child(_joystick)
 
 	var look := TouchLookArea.new()
 	look.mouse_filter = Control.MOUSE_FILTER_STOP # intended: drag-look area
@@ -142,15 +167,15 @@ func _build() -> void:
 	look.offset_top = 130.0
 	add_child(look)
 
+	# Bottom-right cluster. Offsets are from the bottom-right
+	# corner; grid pitch 120px, buttons 104px (FIRE 152px).
+	#   row y=-448: CRCH  RUN   USE        CAM
+	#   row y=-324: GREN  SWAP  MELEE      RLD
+	#   row y=-164:       ADS   JUMP  FIRE(big, spans up)
 	var fire := _make_button("FIRE", Vector2(-176, -196), Vector2(152, 152), 32)
 	fire.add_theme_color_override("font_color", Color(1.0, 0.435, 0.38))
 	# Obvious pressed state so a thumb knows the button registered.
-	fire.button_down.connect(func() -> void:
-		Input.action_press("fire")
-		fire.modulate = Color(1.6, 0.7, 0.6))
-	fire.button_up.connect(func() -> void:
-		Input.action_release("fire")
-		fire.modulate = Color.WHITE)
+	_hold(fire, "fire", Color(1.6, 0.7, 0.6))
 
 	var jump := _make_button("JUMP", Vector2(-324, -164), Vector2(104, 104), 26)
 	jump.button_down.connect(func() -> void:
@@ -158,11 +183,8 @@ func _build() -> void:
 		if p != null:
 			p.call("queue_jump"))
 
-	var cam := _make_button("CAM", Vector2(-448, -164), Vector2(104, 104), 26)
-	cam.button_down.connect(func() -> void:
-		var p := _get_player()
-		if p != null:
-			p.call("toggle_camera"))
+	var ads := _make_button("ADS", Vector2(-448, -164), Vector2(104, 104), 26)
+	_hold(ads, "ads", Color(0.7, 1.3, 1.6))
 
 	var reload_b := _make_button("RLD", Vector2(-164, -344), Vector2(104, 104), 26)
 	reload_b.button_down.connect(func() -> void:
@@ -170,21 +192,55 @@ func _build() -> void:
 		if w != null:
 			w.call("start_reload"))
 
-	var use_b := _make_button("USE", Vector2(-324, -324), Vector2(104, 104), 26)
+	var melee := _make_button("MELEE", Vector2(-324, -324), Vector2(104, 104), 24)
+	melee.button_down.connect(func() -> void:
+		var p := _get_player()
+		if p != null:
+			p.call("try_melee"))
+
+	var swap := _make_button("SWAP", Vector2(-448, -324), Vector2(104, 104), 26)
+	swap.button_down.connect(func() -> void:
+		var w := _get_weapon()
+		if w != null:
+			w.call("cycle", 1))
+
+	# Hold shows the dotted arc, release throws (player polls the
+	# "grenade" action — same path as R1 / G).
+	var grenade := _make_button("GREN", Vector2(-572, -324), Vector2(104, 104), 26)
+	_hold(grenade, "grenade", Color(1.6, 1.2, 0.5))
+
+	var use_b := _make_button("USE", Vector2(-324, -448), Vector2(104, 104), 26)
 	use_b.button_down.connect(func() -> void:
 		var p := _get_player()
 		if p != null:
 			p.call("try_use_drain"))
 
-	var sprint := _make_button("RUN", Vector2(-448, -324), Vector2(104, 104), 26)
-	sprint.button_down.connect(func() -> void: Input.action_press("sprint"))
-	sprint.button_up.connect(func() -> void: Input.action_release("sprint"))
+	var sprint := _make_button("RUN", Vector2(-448, -448), Vector2(104, 104), 26)
+	_hold(sprint, "sprint", Color(0.8, 1.6, 0.8))
 
-	var crouch := _make_button("CRCH", Vector2(-572, -324), Vector2(104, 104), 26)
+	var crouch := _make_button("CRCH", Vector2(-572, -448), Vector2(104, 104), 26)
 	crouch.button_down.connect(func() -> void:
 		var p := _get_player()
 		if p != null:
 			p.call("toggle_crouch"))
+
+	var cam := _make_button("CAM", Vector2(-164, -468), Vector2(104, 104), 26)
+	cam.button_down.connect(func() -> void:
+		var p := _get_player()
+		if p != null:
+			p.call("toggle_camera"))
+
+
+## Hold-to-press an Input action with a visible pressed tint.
+## touch_button.gd guarantees button_up fires on slide-off,
+## hide, and tree exit, so the action can never latch.
+func _hold(b: Button, action: String, tint: Color) -> void:
+	b.button_down.connect(func() -> void:
+		Input.action_press(action)
+		b.modulate = tint)
+	b.button_up.connect(func() -> void:
+		Input.action_release(action)
+		b.modulate = Color.WHITE)
 
 
 func _make_button(text: String, offset: Vector2, size: Vector2, font_size: int) -> Button:

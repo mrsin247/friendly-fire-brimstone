@@ -131,6 +131,35 @@ func apply_bot_damaged(bot_id: int, hp: int) -> void:
 		bot.call("set_target_state", bot.global_position, bot.rotation.y, hp, hp > 0)
 
 
+## Simulated side: grenade explosion. Returns [[bot_id, hp, alive]]
+## for every bot caught in the blast; knockback applied here.
+func apply_explosion(center: Vector3, radius: float,
+		dmg_center: int, dmg_edge: int, attacker_peer: int) -> Array:
+	var out: Array = []
+	if not simulated:
+		return out
+	for id in _bots:
+		var bot: Node3D = _bots[id]
+		if not bool(bot.get("alive")):
+			continue
+		var chest: Vector3 = bot.global_position + Vector3(0, 1.0, 0)
+		var dist := center.distance_to(chest)
+		if dist > radius:
+			continue
+		var t := clampf(dist / radius, 0.0, 1.0)
+		var dmg := int(round(lerpf(float(dmg_center), float(dmg_edge), t)))
+		var dir := chest - center
+		dir.y = 0.0
+		if dir.length() < 0.05:
+			dir = Vector3(0, 0, 1)
+		var impulse := dir.normalized() * lerpf(15.0, 4.0, t) \
+			+ Vector3(0, lerpf(9.0, 3.0, t), 0)
+		(bot as CharacterBody3D).velocity += impulse
+		bot.call("take_damage", dmg, attacker_peer)
+		out.append([int(id), int(bot.get("hp")), bool(bot.get("alive"))])
+	return out
+
+
 func apply_bot_respawned(bot_id: int, pos: Vector3) -> void:
 	var bot := get_bot(bot_id)
 	if bot == null and not simulated:
@@ -139,8 +168,12 @@ func apply_bot_respawned(bot_id: int, pos: Vector3) -> void:
 		bot.call("respawn_at", pos)
 
 
-func spawn_remote_tracer(from: Vector3, to: Vector3, hit_player: bool) -> void:
-	WeaponFx.spawn_tracer(self, from, to, Color(1.0, 0.35, 0.25), 0.07)
+func spawn_remote_tracer(from: Vector3, to: Vector3, hit_player: bool,
+		weapon_id: String = "ar") -> void:
+	if weapon_id == "mg":
+		WeaponFx.spawn_tracer(self, from, to, Color(1.0, 0.55, 0.15), 0.11)
+	else:
+		WeaponFx.spawn_tracer(self, from, to, Color(1.0, 0.35, 0.25), 0.07)
 	if hit_player:
 		var map := _map()
 		if map != null:
@@ -160,9 +193,10 @@ func on_bot_hit_player(bot_id: int, victim_peer: int, dmg: int) -> void:
 		_net.call("apply_bot_damage_to_player", victim_peer, dmg, bot_id)
 
 
-func on_bot_shot(from: Vector3, to: Vector3, hit_player: bool) -> void:
+func on_bot_shot(from: Vector3, to: Vector3, hit_player: bool,
+		weapon_id: String = "ar") -> void:
 	if _net != null:
-		_net.call("notify_bot_shot", from, to, hit_player)
+		_net.call("notify_bot_shot", from, to, hit_player, weapon_id)
 
 
 ## Bot respawn timer fired (or it fell in a pit): place it at the

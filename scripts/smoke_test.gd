@@ -12,6 +12,12 @@ extends SceneTree
 ## surfacing. v0.4.1 adds: InputMap joypad-device audit, simulated
 ## screen touches on the FIRE and HOST ROOM buttons, and gamepad
 ## A-activate / B-close in the lobby on a non-zero device id.
+## v0.6 adds: R3=melee (not fire), trigger calibration state
+## machine, ADS toggle + TPS ADS convergence shot, handgun/MG
+## damage, melee front/back, grenade hold-arc-release + explosion,
+## pickups, touch FIRE slide-off release, sprint speed, remap
+## capture + swap + save/load round-trip + reset, stick
+## calibration math on synthetic samples.
 ## Prints [smoke] PASS/FAIL, quits 0/1.
 
 var _frame := 0
@@ -28,6 +34,7 @@ var _last_status: String = ""
 var _last_status_error: bool = false
 var _status_history: Array[String] = []
 var _heal_player: bool = true
+var _flash_seen: bool = false
 
 
 func _check(cond: bool, label: String) -> void:
@@ -86,6 +93,10 @@ func _teleport_player(pos: Vector3, yaw: float, pitch: float) -> void:
 
 func _process(_delta: float) -> bool:
 	_frame += 1
+	if _frame >= 20 and _frame <= 27 and _weapon != null:
+		var fl: Node = _weapon.get_node_or_null("MuzzleFlash")
+		if fl != null and fl.visible:
+			_flash_seen = true
 	# Keep the player alive while bots roam free in the early checks.
 	if _heal_player and _player != null and _net != null:
 		if int(_player.get("hp")) < 100:
@@ -126,20 +137,25 @@ func _process(_delta: float) -> bool:
 					kinds_ok = false
 			_check(kinds_ok, "bots wear Mags/Brick models in a mix")
 		8:
-			# v0.4.1: every joypad binding must accept ANY device,
-			# and fire must have the R3 button fallback beside RT.
+			# Every joypad binding must accept ANY device. v0.6:
+			# R3 is melee (Ben's layout), fire has NO joypad button
+			# (RT axis via PadConfig calibration), melee sits on R3.
 			var bad_device := 0
-			var fire_has_r3 := false
+			var fire_has_pad_button := false
+			var melee_has_r3 := false
 			for action in InputMap.get_actions():
 				for ev in InputMap.action_get_events(action):
 					if ev is InputEventJoypadButton or ev is InputEventJoypadMotion:
 						if ev.device != -1:
 							bad_device += 1
-						if action == "fire" and ev is InputEventJoypadButton \
+						if action == "fire" and ev is InputEventJoypadButton:
+							fire_has_pad_button = true
+						if action == "melee" and ev is InputEventJoypadButton \
 								and (ev as InputEventJoypadButton).button_index == JOY_BUTTON_RIGHT_STICK:
-							fire_has_r3 = true
+							melee_has_r3 = true
 			_check(bad_device == 0, "all joypad bindings device=-1 (%d bad)" % bad_device)
-			_check(fire_has_r3, "fire has R3 button fallback")
+			_check(not fire_has_pad_button, "fire has no joypad button (RT axis only)")
+			_check(melee_has_r3, "melee bound to R3")
 			# Force-build the touch layer (headless has no touchscreen).
 			var touch := _scene.get_node("TouchControls")
 			touch.set("_is_touch", true)
@@ -159,15 +175,16 @@ func _process(_delta: float) -> bool:
 		16:
 			_check(not Input.is_action_pressed("fire"),
 				"releasing touch FIRE releases fire action")
-			# R3 on a non-zero device id must fire too.
+			# R3 on a non-zero device id = melee now, NOT fire.
 			var r3 := InputEventJoypadButton.new()
 			r3.device = 7
 			r3.button_index = JOY_BUTTON_RIGHT_STICK
 			r3.pressed = true
 			Input.parse_input_event(r3)
 		18:
-			_check(Input.is_action_pressed("fire"),
-				"R3 on joypad device 7 presses fire action")
+			_check(Input.is_action_pressed("melee")
+					and not Input.is_action_pressed("fire"),
+				"R3 on joypad device 7 presses melee, not fire")
 			var r3_up := InputEventJoypadButton.new()
 			r3_up.device = 7
 			r3_up.button_index = JOY_BUTTON_RIGHT_STICK
@@ -177,14 +194,17 @@ func _process(_delta: float) -> bool:
 			_check(_player.is_on_floor(), "player on floor at %s" % _player.global_position)
 			_weapon.call("start_reload")
 		20:
+			# R3 melee above left a swing timer that gates firing;
+			# clear it so this check measures the gun, not the knife.
+			_weapon.set("_swing_timer", 0.0)
+			(_weapon.get("ammo") as Dictionary)["ar"] = 30
 			Input.action_press("fire") # touch FIRE / mouse / RT path
-		24:
-			var flash: Node = _weapon.get_node_or_null("MuzzleFlash")
-			_check(flash != null and flash.visible, "muzzle flash visible while firing")
+		27:
+			_check(_flash_seen, "muzzle flash visible while firing")
 		25:
 			Input.action_release("fire")
-			_check(int(_weapon.get("ammo")) < 30,
-				"ammo dropped after firing (now %d)" % int(_weapon.get("ammo")))
+			_check(int((_weapon.get("ammo") as Dictionary)["ar"]) < 30,
+				"ammo dropped after firing (now %d)" % int((_weapon.get("ammo") as Dictionary)["ar"]))
 		35:
 			Input.action_press("move_forward", 1.0)
 		42:
@@ -192,12 +212,29 @@ func _process(_delta: float) -> bool:
 				"touch-stick move_forward wish dir %s" % _player.call("get_wish_dir"))
 			Input.action_release("move_forward")
 		45:
-			_yaw_before = _player.rotation.y
-			Input.action_press("look_right", 1.0)
-		52:
-			_check(absf(_player.rotation.y - _yaw_before) > 0.1,
-				"right-stick look yaw change %.3f" % (_player.rotation.y - _yaw_before))
-			Input.action_release("look_right")
+			# Sticks read raw through PadConfig calibration now;
+			# verify the math on synthetic samples (offset center,
+			# 0.8 reach): rest -> ~0, full deflection -> ~1.
+			var pc_script := load("res://scripts/pad_config.gd")
+			var rest_samples: Array = []
+			var range_samples: Array = []
+			for i in 40:
+				rest_samples.append(Vector2(0.10, -0.05)
+					+ Vector2(randf_range(-0.02, 0.02), randf_range(-0.02, 0.02)))
+			for i in 64:
+				var a := TAU * float(i) / 64.0
+				range_samples.append(Vector2(0.10, -0.05)
+					+ Vector2(cos(a), sin(a)) * 0.8)
+			var calib: Dictionary = pc_script.compute_calibration(
+				rest_samples, range_samples)
+			var at_rest: Vector2 = pc_script.apply_calibration(
+				Vector2(0.10, -0.05), calib)
+			var at_full: Vector2 = pc_script.apply_calibration(
+				Vector2(0.90, -0.05), calib)
+			_check(at_rest.length() < 0.05,
+				"calibration: rest reads ~0 (%.3f)" % at_rest.length())
+			_check(at_full.length() > 0.9,
+				"calibration: full deflection reads ~1 (%.3f)" % at_full.length())
 		55:
 			_player.call("toggle_camera")
 			_check(int(_player.get("camera_mode")) == 1, "camera toggled to TPS")
@@ -232,7 +269,7 @@ func _process(_delta: float) -> bool:
 			_net.roster[1]["alive"] = true
 			_player.call("set_hp", 100)
 			_player.call("set_dead", false)
-			_weapon.set("ammo", 30)
+			(_weapon.get("ammo") as Dictionary)["ar"] = 30
 			_teleport_player(Vector3(0, 1, 14), 0.0, -0.06)
 			_bot(1).call("respawn_at", Vector3(0, 0, 6))
 			for i in range(2, 6):
@@ -247,7 +284,7 @@ func _process(_delta: float) -> bool:
 			if not bool(_bot(1).get("alive")):
 				_bot(1).call("respawn_at", Vector3(0, 0, 6))
 			_bot(1).set("hp", 10)
-			_weapon.set("ammo", 30)
+			(_weapon.get("ammo") as Dictionary)["ar"] = 30
 		248:
 			Input.action_press("fire")
 		264:
@@ -255,7 +292,7 @@ func _process(_delta: float) -> bool:
 		268:
 			_check(not bool(_bot(1).get("alive")), "bot died from shooting")
 		275:
-			_weapon.set("ammo", 30)
+			(_weapon.get("ammo") as Dictionary)["ar"] = 30
 			_teleport_player(Vector3(0, 1, -6), 0.0, 0.075)
 		282:
 			Input.action_press("fire")
@@ -378,7 +415,227 @@ func _process(_delta: float) -> bool:
 			var dbg: Label = hud.get("_debug_label")
 			_check(dbg != null and dbg.text.contains("INPUT") and dbg.text.contains("FIRE"),
 				"input debug readout live: '%s'" % (dbg.text if dbg != null else "missing"))
-	if _frame >= 1860 and not _done:
+		1840:
+			# ---- v0.6 checks. Reset the stage: full HP, bot 1 in
+			# front of the player, AI still frozen. The lobby tests
+			# above rebuilt the player node; re-fetch it.
+			_player = _net.call("get_local_player")
+			_weapon = _player.get_node("Head/GunPivot")
+			_net.roster[1]["hp"] = 100
+			_net.roster[1]["alive"] = true
+			_player.call("set_hp", 100)
+			_player.call("set_dead", false)
+			_weapon.call("switch_to", "ar")
+			(_weapon.get("ammo") as Dictionary)["ar"] = 30
+			_teleport_player(Vector3(0, 1, 14), 0.0, -0.06)
+			_bot(1).call("respawn_at", Vector3(0, 0, 6))
+			_bot(1).rotation.y = PI
+			# Trigger calibration state machine (PadConfig): rest 0,
+			# rest -1, and inverted rest +1 all press + unlatch.
+			var pc: Node = _scene.get_node("PadConfig")
+			_check(not bool(pc.call("_axis_feed", 0, 5, 0.0, 0.016)),
+				"trigger rest 0 learned, not pressed")
+			_check(bool(pc.call("_axis_feed", 0, 5, 1.0, 0.016)),
+				"trigger pull to 1.0 presses")
+			_check(not bool(pc.call("_axis_feed", 0, 5, 0.0, 0.016)),
+				"trigger release unlatches")
+			_check(not bool(pc.call("_axis_feed", 1, 5, -1.0, 0.016)),
+				"trigger rest -1 learned")
+			_check(bool(pc.call("_axis_feed", 1, 5, 0.2, 0.016)),
+				"rest -1 pad: travel to 0.2 presses")
+			_check(not bool(pc.call("_axis_feed", 1, 5, -1.0, 0.016)),
+				"rest -1 pad: release unlatches")
+			pc.call("_axis_feed", 2, 5, 1.0, 0.8)
+			_check(not bool(pc.call("_axis_feed", 2, 5, 1.0, 0.8)),
+				"inverted pad: rest +1 learned after hold")
+			_check(bool(pc.call("_axis_feed", 2, 5, 0.0, 0.016)),
+				"inverted pad: pull toward 0 presses")
+			_check(not bool(pc.call("_axis_feed", 2, 5, 1.0, 0.016)),
+				"inverted pad: release unlatches")
+		1850:
+			# ADS toggle + TPS convergence shot (Gem's check: the
+			# ray comes from the shared crosshair point in TPS too).
+			_player.call("toggle_camera") # TPS
+			Input.action_press("ads")
+		1868:
+			_check(float(_player.get("ads_amount")) > 0.8,
+				"ADS amount rises on hold (%.2f)" % float(_player.get("ads_amount")))
+			Input.action_press("fire")
+		1880:
+			Input.action_release("fire")
+			Input.action_release("ads")
+			_check(int(_bot(1).get("hp")) < 100,
+				"TPS+ADS shot hit bot (hp %d)" % int(_bot(1).get("hp")))
+		1896:
+			_check(float(_player.get("ads_amount")) < 0.2,
+				"ADS releases back to hip (%.2f)" % float(_player.get("ads_amount")))
+			_player.call("toggle_camera") # FPS
+			_bot(1).call("respawn_at", Vector3(0, 0, 6))
+			_bot(1).rotation.y = PI
+			# Handgun: cycle to it, one semi shot damages.
+			_weapon.call("switch_to", "handgun")
+		1912:
+			_check(String(_weapon.get("current")) == "handgun",
+				"switched to handgun")
+			Input.action_press("fire")
+		1916:
+			Input.action_release("fire")
+		1922:
+			_check(int(_bot(1).get("hp")) <= 72,
+				"handgun shot damaged bot (hp %d)" % int(_bot(1).get("hp")))
+			# Machine gun via pickup: walk over the MG at (-8,-6).
+			_check(not bool((_weapon.get("owned") as Dictionary).get("mg", false)),
+				"MG not owned before pickup")
+			_teleport_player(Vector3(-8, 1, -6), 0.0, 0.0)
+		1942:
+			_check(bool((_weapon.get("owned") as Dictionary).get("mg", false)),
+				"MG pickup granted the machine gun")
+			_check(String(_weapon.get("current")) == "mg",
+				"MG auto-drawn on pickup")
+			var pickups: Node = _scene.get_node("Pickups")
+			_check(not bool(pickups.call("is_available", 0)),
+				"MG pickup consumed (respawn pending)")
+			_teleport_player(Vector3(0, 1, 14), 0.0, -0.06)
+			_bot(1).call("respawn_at", Vector3(0, 0, 6))
+			_bot(1).rotation.y = PI
+		1962:
+			Input.action_press("fire")
+		1982:
+			Input.action_release("fire")
+			_check(int(_bot(1).get("hp")) < 100,
+				"MG fire damaged bot (hp %d)" % int(_bot(1).get("hp")))
+			_weapon.call("switch_to", "ar")
+			# Melee front: 65 damage.
+			_bot(1).call("respawn_at", Vector3(0, 0, 11.8))
+			_bot(1).rotation.y = PI # facing the player
+			_teleport_player(Vector3(0, 1, 14), 0.0, -0.4)
+		1990:
+			_player.call("try_melee")
+			_check(int(_bot(1).get("hp")) == 35,
+				"melee front hit 65 dmg (bot hp %d)" % int(_bot(1).get("hp")))
+		2040:
+			# Melee back: 150, kills. (Cooldown 0.65s = 39 frames.)
+			_bot(1).call("respawn_at", Vector3(0, 0, 11.8))
+			_bot(1).rotation.y = 0.0 # facing away
+			_teleport_player(Vector3(0, 1, 14), 0.0, -0.4)
+			_player.call("try_melee")
+			_check(not bool(_bot(1).get("alive")),
+				"melee backstab 150 killed the bot")
+		2050:
+			# Grenade: hold shows arc, release throws + consumes.
+			_teleport_player(Vector3(0, 1, 14), 0.0, -0.3)
+			_check(int(_weapon.get("grenades")) == 2, "carrying 2 grenades")
+			Input.action_press("grenade")
+		2058:
+			_check(bool(_player.get("grenade_aiming")),
+				"holding grenade aims (arc state)")
+			var dots: Array = _player.get("_arc_dots")
+			var any_dot := false
+			for d in dots:
+				if (d as Node3D).visible:
+					any_dot = true
+			_check(any_dot, "dotted trajectory arc visible while held")
+			Input.action_release("grenade")
+		2064:
+			_check(int(_weapon.get("grenades")) == 1,
+				"release threw the grenade (count %d)" % int(_weapon.get("grenades")))
+			_check(_scene.get_node_or_null("Grenade") != null,
+				"grenade in flight")
+		2210:
+			# Bounce arms 1.8s fuse; by now it has exploded.
+			var gren: Node = _scene.get_node_or_null("Grenade")
+			_check(gren == null,
+				"grenade exploded after bounce + fuse")
+			# Explosion authority: center blast kills a bot, self
+			# damage is reduced (0.35x of 115 = ~40).
+			_bot(1).call("respawn_at", Vector3(0, 0, 6))
+			_net.call("apply_explosion", Vector3(0, 1, 6), 1)
+			_check(not bool(_bot(1).get("alive")),
+				"explosion center 115 killed bot")
+			_net.roster[1]["hp"] = 100
+			_player.call("set_hp", 100)
+			_net.call("apply_explosion",
+				_player.global_position + Vector3(0, 1, 0), 1)
+			var php := int(_player.get("hp"))
+			_check(php > 45 and php < 75,
+				"explosion self-damage reduced (hp %d)" % php)
+			_net.roster[1]["hp"] = 100
+			_net.roster[1]["alive"] = true
+			_player.call("set_hp", 100)
+			_player.call("set_dead", false)
+			# Grenade refill pickup at (20,-20).
+			_teleport_player(Vector3(20, 1, -20), 0.0, 0.0)
+		2230:
+			_check(int(_weapon.get("grenades")) == 2,
+				"grenade pickup refilled to 2 (count %d)" % int(_weapon.get("grenades")))
+			# Sprint: L3/Shift speed ~11 m/s.
+			_teleport_player(Vector3(0, 1, -30), PI, 0.0)
+			Input.action_press("sprint")
+			Input.action_press("move_forward", 1.0)
+		2290:
+			var hspeed := Vector2(_player.velocity.x, _player.velocity.z).length()
+			_check(hspeed > 9.5, "sprint speed %.1f m/s" % hspeed)
+			Input.action_release("sprint")
+			Input.action_release("move_forward")
+			# Touch FIRE slide-off: press on the button, release
+			# far away — fire must still unlatch.
+			var fire_btn := _find_button(_scene.get_node("TouchControls"), "FIRE")
+			if fire_btn != null:
+				_push_touch(fire_btn.get_global_rect().get_center(), true)
+		2296:
+			_check(Input.is_action_pressed("fire"),
+				"touch FIRE pressed (slide-off setup)")
+			_push_touch(Vector2(60, 60), false) # release far from button
+		2302:
+			_check(not Input.is_action_pressed("fire"),
+				"touch FIRE slide-off release unlatches")
+			# ---- Controls screen: remap capture + swap.
+			var controls: Node = _scene.get_node("ControlsScreen")
+			var pc2: Node = _scene.get_node("PadConfig")
+			controls.call("open")
+			_check(bool(controls.get("is_open")), "controls screen opens")
+			_check(not bool(_player.get("input_enabled")),
+				"gameplay input locked while controls open")
+			_check(bool(pc2.get("suspended")),
+				"pad synthesis suspended while controls open")
+			controls.call("_start_capture", "melee")
+			var jb := InputEventJoypadButton.new()
+			jb.device = 0
+			jb.button_index = 3 # Triangle, currently camera
+			jb.pressed = true
+			controls.call("_input", jb)
+			var bindings: Dictionary = pc2.get("bindings")
+			_check(int(bindings["melee"].get("index", -1)) == 3,
+				"remap capture bound melee to Triangle")
+			_check(int(bindings["camera"].get("index", -1)) == 8,
+				"conflict swapped camera onto R3")
+			var melee_map_ok := false
+			for ev in InputMap.action_get_events("melee"):
+				if ev is InputEventJoypadButton \
+						and (ev as InputEventJoypadButton).button_index == 3:
+					melee_map_ok = true
+			_check(melee_map_ok, "InputMap rebuilt from bindings")
+			# Save/load round-trip on a fresh PadConfig.
+			pc2.call("rebind", "jump", {"kind": "button", "index": 5})
+			var pc_fresh: Node = load("res://scripts/pad_config.gd").new()
+			pc_fresh.call("load_config")
+			var fresh_bindings: Dictionary = pc_fresh.get("bindings")
+			_check(int(fresh_bindings["jump"].get("index", -1)) == 5,
+				"bindings save/load round-trip")
+			pc_fresh.free()
+			# Reset restores Ben's layout.
+			pc2.call("reset_bindings")
+			var reset_bindings: Dictionary = pc2.get("bindings")
+			_check(int(reset_bindings["melee"].get("index", -1)) == 8
+					and int(reset_bindings["jump"].get("index", -1)) == 0
+					and String(reset_bindings["shoot"].get("kind", "")) == "axis",
+				"reset restores default layout")
+			controls.call("close")
+			_check(bool(_player.get("input_enabled")),
+				"gameplay input restored after controls close")
+			_check(not Input.is_action_pressed("fire"),
+				"no latched fire after controls close")
+	if _frame >= 2450 and not _done:
 		_done = true
 		if _failures.is_empty():
 			print("[smoke] PASS — all checks green")

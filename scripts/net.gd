@@ -19,9 +19,15 @@ extends Node
 ##   register_name   client -> host   (any_peer, reliable)
 ##   report_hit_rpc  client -> host   (any_peer, reliable)
 ##   report_bot_hit_rpc client -> host (any_peer, reliable)
+##   report_melee_rpc / report_bot_melee_rpc client -> host
 ##   report_fell_rpc client -> host   (any_peer, reliable)
-##   sync_state      player -> all    (any_peer, unreliable)
-##   shot_fired      player -> all    (any_peer, unreliable)
+##   sync_state      player -> all    (any_peer, unreliable, +weapon)
+##   shot_fired      player -> all    (any_peer, unreliable, +weapon)
+##   weapon_changed  player -> all    (any_peer, unreliable)
+##   grenade_thrown  player -> all    (any_peer, reliable)
+##   knockback_rpc   host -> victim   (authority, reliable)
+##   pickup_taken_rpc client -> host  (any_peer, reliable)
+##   pickup_state    host -> clients  (authority, reliable)
 ##   roster_updated  host -> all      (authority, call_local)
 ##   player_damaged  host -> all      (authority, call_local)
 ##   player_died     host -> all      (authority, call_local)
@@ -39,6 +45,7 @@ extends Node
 const RelayPeer := preload("res://scripts/relay_peer.gd")
 const PlayerScene := preload("res://player.tscn")
 const WeaponFx := preload("res://scripts/weapon.gd")
+const GrenadeScript := preload("res://scripts/grenade.gd")
 
 const RELAY_BASE := "wss://friendly-fire-relay.benmiller8291.workers.dev/room/"
 
@@ -48,13 +55,21 @@ const RELAY_BASE := "wss://friendly-fire-relay.benmiller8291.workers.dev/room/"
 var relay_base: String = RELAY_BASE
 var tls_options: TLSOptions = null
 var connect_timeout: float = 12.0 # s before "timed out" error surfaces
-const GAME_VERSION := "0.4"
+const GAME_VERSION := "0.6"
 const MAX_PLAYERS := 8
 const SYNC_INTERVAL := 0.05 # 20 Hz transform sync
 const BOT_SYNC_INTERVAL := 0.1 # 10 Hz bot state broadcast
 const RESPAWN_TIME := 3.0
-const DAMAGE_BODY := 24 # Gem's assault-rifle body damage
-const DAMAGE_HEAD := 38 # Gem's assault-rifle headshot damage
+# v0.6: gun damage is reported by the shooter (each weapon has
+# its own numbers) and clamped host-side. Melee/explosion damage
+# is computed host-side from Gem's numbers, never trusted.
+const MAX_GUN_DAMAGE := 60
+const MELEE_DAMAGE_FRONT := 65
+const MELEE_DAMAGE_BACK := 150
+const EXPLOSION_RADIUS := 5.5
+const EXPLOSION_DAMAGE_CENTER := 115 # Gem frag numbers
+const EXPLOSION_DAMAGE_EDGE := 35
+const EXPLOSION_SELF_MULT := 0.35 # rocket-jump fun survives
 const CODE_ALPHABET := "ABCDEFGHJKMNPQRSTUVWXYZ23456789" # no 0/O/1/I/L
 
 # Spawn points spread around the arena (streets, ring, mall front),
@@ -99,6 +114,7 @@ var _respawn_timers: Dictionary = {} # solo/host: peer_id -> seconds left
 
 @onready var _players_root: Node3D = get_parent().get_node("Players")
 @onready var _bots: Node3D = get_parent().get_node("Bots")
+@onready var _pickups: Node3D = get_parent().get_node_or_null("Pickups")
 
 
 func _ready() -> void:
@@ -404,7 +420,8 @@ func _process(delta: float) -> void:
 			var me := get_local_player()
 			if me != null and bool(me.get("alive")):
 				rpc("sync_state", me.global_position, me.rotation.y,
-					me.call("get_pitch"), bool(me.get("crouching")))
+					me.call("get_pitch"), bool(me.get("crouching")),
+					String(me.get("weapon_id")))
 	if mode == Mode.HOST:
 		_bot_sync_timer -= delta
 		if _bot_sync_timer <= 0.0:
@@ -422,36 +439,65 @@ func _process(delta: float) -> void:
 
 
 @rpc("any_peer", "call_remote", "unreliable")
-func sync_state(pos: Vector3, yaw: float, pitch: float, p_crouching: bool) -> void:
+func sync_state(pos: Vector3, yaw: float, pitch: float, p_crouching: bool,
+		p_weapon: String = "ar") -> void:
 	var sender := multiplayer.get_remote_sender_id()
 	var node := get_player_node(sender)
 	if node != null and not bool(node.get("is_local")):
-		node.call("set_target_state", pos, yaw, pitch, p_crouching)
+		node.call("set_target_state", pos, yaw, pitch, p_crouching, p_weapon)
 
 
 ## Called by the local weapon when its ray hits another player.
-func report_player_hit(victim_id: int, headshot: bool) -> void:
+## Damage is the weapon's own number, clamped host-side.
+func report_player_hit(victim_id: int, headshot: bool, dmg: int) -> void:
 	if mode == Mode.HOST:
-		_apply_hit(1, victim_id, headshot)
+		_apply_hit(1, victim_id, dmg)
 	elif mode == Mode.CLIENT:
-		rpc_id(1, "report_hit_rpc", victim_id, headshot)
+		rpc_id(1, "report_hit_rpc", victim_id, headshot, dmg)
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func report_hit_rpc(victim_id: int, headshot: bool) -> void:
+func report_hit_rpc(victim_id: int, _headshot: bool, dmg: int) -> void:
 	if mode != Mode.HOST:
 		return
-	_apply_hit(multiplayer.get_remote_sender_id(), victim_id, headshot)
+	_apply_hit(multiplayer.get_remote_sender_id(), victim_id, dmg)
 
 
-func _apply_hit(attacker_id: int, victim_id: int, headshot: bool) -> void:
+func _apply_hit(attacker_id: int, victim_id: int, dmg: int) -> void:
 	if not roster.has(attacker_id) or not roster.has(victim_id):
 		return
 	if attacker_id == victim_id:
 		return
 	if not bool(roster[attacker_id].get("alive", false)):
 		return
-	_damage_player(victim_id, DAMAGE_HEAD if headshot else DAMAGE_BODY, attacker_id)
+	_damage_player(victim_id, clampi(dmg, 1, MAX_GUN_DAMAGE), attacker_id)
+
+
+## R3 knife on a player. Host computes 65/150 — client only
+## reports front/back.
+func report_player_melee(victim_id: int, backstab: bool) -> void:
+	if mode == Mode.HOST:
+		_apply_melee(1, victim_id, backstab)
+	elif mode == Mode.CLIENT:
+		rpc_id(1, "report_melee_rpc", victim_id, backstab)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func report_melee_rpc(victim_id: int, backstab: bool) -> void:
+	if mode != Mode.HOST:
+		return
+	_apply_melee(multiplayer.get_remote_sender_id(), victim_id, backstab)
+
+
+func _apply_melee(attacker_id: int, victim_id: int, backstab: bool) -> void:
+	if not roster.has(attacker_id) or not roster.has(victim_id):
+		return
+	if attacker_id == victim_id:
+		return
+	if not bool(roster[attacker_id].get("alive", false)):
+		return
+	_damage_player(victim_id,
+		MELEE_DAMAGE_BACK if backstab else MELEE_DAMAGE_FRONT, attacker_id)
 
 
 ## Solo/host authority: damage a player (attacker: peer id, -bot_id,
@@ -516,6 +562,9 @@ func player_damaged(victim_id: int, hp: int, _attacker_id: int) -> void:
 	var node := get_player_node(victim_id)
 	if node != null:
 		node.call("set_hp", hp)
+		var ch: Node = node.get("character")
+		if ch != null:
+			ch.call("flash")
 
 
 func _attacker_name(attacker_id: int) -> String:
@@ -598,15 +647,18 @@ func player_respawned(peer_id: int, pos: Vector3) -> void:
 
 
 ## Called by the local weapon on every shot so other players see the
-## tracer and impact word.
-func notify_shot(from: Vector3, to: Vector3, hit_player: bool) -> void:
+## tracer (color/width per gun) and impact word.
+func notify_shot(from: Vector3, to: Vector3, hit_player: bool,
+		weapon_id: String = "ar") -> void:
 	if mode == Mode.HOST or mode == Mode.CLIENT:
-		rpc("shot_fired", from, to, hit_player)
+		rpc("shot_fired", from, to, hit_player, weapon_id)
 
 
 @rpc("any_peer", "call_remote", "unreliable")
-func shot_fired(from: Vector3, to: Vector3, hit_player: bool) -> void:
-	WeaponFx.spawn_tracer(get_parent(), from, to, Color(1.0, 0.82, 0.2), 0.09)
+func shot_fired(from: Vector3, to: Vector3, hit_player: bool,
+		weapon_id: String = "ar") -> void:
+	var style: Array = WeaponFx.tracer_style(weapon_id)
+	WeaponFx.spawn_tracer(get_parent(), from, to, style[0], float(style[1]))
 	var map: Node = get_parent().get_node_or_null("Map")
 	if map != null:
 		if hit_player:
@@ -618,27 +670,44 @@ func shot_fired(from: Vector3, to: Vector3, hit_player: bool) -> void:
 # ------------------------------------------------------------------ bots
 
 ## Called by the local weapon when its ray hits a bot.
-func report_bot_hit(bot_id: int, headshot: bool) -> void:
+func report_bot_hit(bot_id: int, headshot: bool, dmg: int) -> void:
 	if mode == Mode.CLIENT:
-		rpc_id(1, "report_bot_hit_rpc", bot_id, headshot)
+		rpc_id(1, "report_bot_hit_rpc", bot_id, headshot, dmg)
 	else:
-		_apply_bot_hit(_my_id(), bot_id, headshot)
+		_apply_bot_damage(_my_id(), bot_id, clampi(dmg, 1, MAX_GUN_DAMAGE))
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func report_bot_hit_rpc(bot_id: int, headshot: bool) -> void:
+func report_bot_hit_rpc(bot_id: int, _headshot: bool, dmg: int) -> void:
 	if mode != Mode.HOST:
 		return
-	_apply_bot_hit(multiplayer.get_remote_sender_id(), bot_id, headshot)
+	_apply_bot_damage(multiplayer.get_remote_sender_id(), bot_id,
+		clampi(dmg, 1, MAX_GUN_DAMAGE))
 
 
-func _apply_bot_hit(attacker_id: int, bot_id: int, headshot: bool) -> void:
+## R3 knife on a bot (host computes 65/150).
+func report_bot_melee(bot_id: int, backstab: bool) -> void:
+	var dmg := MELEE_DAMAGE_BACK if backstab else MELEE_DAMAGE_FRONT
+	if mode == Mode.CLIENT:
+		rpc_id(1, "report_bot_melee_rpc", bot_id, backstab)
+	else:
+		_apply_bot_damage(_my_id(), bot_id, dmg)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func report_bot_melee_rpc(bot_id: int, backstab: bool) -> void:
+	if mode != Mode.HOST:
+		return
+	_apply_bot_damage(multiplayer.get_remote_sender_id(), bot_id,
+		MELEE_DAMAGE_BACK if backstab else MELEE_DAMAGE_FRONT)
+
+
+func _apply_bot_damage(attacker_id: int, bot_id: int, dmg: int) -> void:
 	if mode != Mode.SOLO and mode != Mode.HOST:
 		return
 	if roster.has(attacker_id) and not bool(roster[attacker_id].get("alive", false)):
 		return
-	var result: Array = _bots.call("apply_damage", bot_id,
-		DAMAGE_HEAD if headshot else DAMAGE_BODY, attacker_id)
+	var result: Array = _bots.call("apply_damage", bot_id, dmg, attacker_id)
 	if result.is_empty():
 		return
 	var hp := int(result[0])
@@ -681,14 +750,16 @@ func bot_respawned(bot_id: int, pos: Vector3) -> void:
 
 
 @rpc("authority", "call_remote", "unreliable")
-func bot_shot_fired(from: Vector3, to: Vector3, hit_player: bool) -> void:
-	_bots.call("spawn_remote_tracer", from, to, hit_player)
+func bot_shot_fired(from: Vector3, to: Vector3, hit_player: bool,
+		weapon_id: String = "ar") -> void:
+	_bots.call("spawn_remote_tracer", from, to, hit_player, weapon_id)
 
 
 ## Bots manager events (solo/host simulation side).
-func notify_bot_shot(from: Vector3, to: Vector3, hit_player: bool) -> void:
+func notify_bot_shot(from: Vector3, to: Vector3, hit_player: bool,
+		weapon_id: String = "ar") -> void:
 	if mode == Mode.HOST:
-		rpc("bot_shot_fired", from, to, hit_player)
+		rpc("bot_shot_fired", from, to, hit_player, weapon_id)
 
 
 func on_bot_respawned(bot_id: int, pos: Vector3) -> void:
@@ -701,6 +772,160 @@ func on_bot_died(bot_id: int, attacker_id: int) -> void:
 		rpc("bot_died", bot_id, attacker_id)
 	elif mode == Mode.SOLO:
 		bot_died(bot_id, attacker_id)
+
+
+
+# ------------------------------------------------- weapons / grenades
+
+## Local arsenal switched guns: tell everyone now (sync_state at
+## 20 Hz also carries it, this just makes the swap instant).
+func notify_weapon_changed(weapon_id: String) -> void:
+	if mode == Mode.HOST or mode == Mode.CLIENT:
+		rpc("weapon_changed", weapon_id)
+
+
+@rpc("any_peer", "call_remote", "unreliable")
+func weapon_changed(weapon_id: String) -> void:
+	var sender := multiplayer.get_remote_sender_id()
+	var node := get_player_node(sender)
+	if node != null and not bool(node.get("is_local")):
+		node.call("set_weapon_visual", weapon_id)
+
+
+## Local player released the grenade button. Every peer spawns a
+## visual copy; the solo/host copy is authoritative for damage.
+func throw_grenade(origin: Vector3, vel: Vector3) -> void:
+	_spawn_grenade(origin, vel, _my_id())
+	if mode == Mode.HOST or mode == Mode.CLIENT:
+		rpc("grenade_thrown", origin, vel)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func grenade_thrown(origin: Vector3, vel: Vector3) -> void:
+	_spawn_grenade(origin, vel, multiplayer.get_remote_sender_id())
+
+
+func _spawn_grenade(origin: Vector3, vel: Vector3, attacker_id: int) -> void:
+	var g: Node3D = GrenadeScript.new()
+	g.name = "Grenade"
+	# Authoritative only where damage lives: solo or host. A
+	# client's own grenade still explodes visually there, but the
+	# host's copy of the same throw owns the damage.
+	var authoritative := mode == Mode.SOLO or mode == Mode.HOST
+	g.call("setup", origin, vel, attacker_id, authoritative)
+	get_parent().add_child(g)
+	g.global_position = origin
+
+
+## Solo/host: a grenade went off. Gem frag numbers: 115 center
+## falling to 35 at the edge of a 5.5m radius, self-damage at
+## 0.35x so grenade-jumping survives, plus knockback. Walls
+## block the blast (world raycast).
+func apply_explosion(center: Vector3, attacker_id: int) -> void:
+	if mode != Mode.SOLO and mode != Mode.HOST:
+		return
+	# Players (including the thrower, at reduced damage).
+	for pid in roster:
+		if not bool(roster[pid].get("alive", false)):
+			continue
+		var node := get_player_node(int(pid))
+		if node == null:
+			continue
+		var chest: Vector3 = node.global_position + Vector3(0, 1.0, 0)
+		var dist := center.distance_to(chest)
+		if dist > EXPLOSION_RADIUS:
+			continue
+		if not _blast_los(center, chest):
+			continue
+		var t := clampf(dist / EXPLOSION_RADIUS, 0.0, 1.0)
+		var dmg := lerpf(float(EXPLOSION_DAMAGE_CENTER),
+			float(EXPLOSION_DAMAGE_EDGE), t)
+		if int(pid) == attacker_id:
+			dmg *= EXPLOSION_SELF_MULT
+		var dir := chest - center
+		dir.y = 0.0
+		if dir.length() < 0.05:
+			dir = Vector3(0, 0, 1)
+		var impulse := dir.normalized() * lerpf(16.0, 4.5, t) \
+			+ Vector3(0, lerpf(10.5, 3.5, t), 0)
+		_damage_player(int(pid), int(round(dmg)), attacker_id)
+		if int(pid) == _my_id():
+			(node as CharacterBody3D).velocity += impulse
+		elif mode == Mode.HOST:
+			rpc_id(int(pid), "knockback_rpc", impulse)
+	# Bots.
+	var results: Array = _bots.call("apply_explosion", center,
+		EXPLOSION_RADIUS, EXPLOSION_DAMAGE_CENTER,
+		EXPLOSION_DAMAGE_EDGE, attacker_id)
+	for r in results:
+		var bot_id := int(r[0])
+		var hp := int(r[1])
+		var alive := bool(r[2])
+		if mode == Mode.HOST:
+			rpc("bot_damaged", bot_id, hp, attacker_id)
+			if not alive:
+				rpc("bot_died", bot_id, attacker_id)
+		else:
+			bot_damaged(bot_id, hp, attacker_id)
+			if not alive:
+				bot_died(bot_id, attacker_id)
+
+
+func _blast_los(center: Vector3, chest: Vector3) -> bool:
+	# Blocked only if a wall sits clearly between blast and victim
+	# (small tolerance so standing against a wall still hurts).
+	var space: PhysicsDirectSpaceState3D = \
+		get_parent().get_world_3d().direct_space_state
+	var query := PhysicsRayQueryParameters3D.create(center, chest, 2)
+	var hit: Dictionary = space.intersect_ray(query)
+	if hit.is_empty():
+		return true
+	return center.distance_to(hit["position"]) \
+		>= center.distance_to(chest) - 0.35
+
+
+@rpc("authority", "call_remote", "reliable")
+func knockback_rpc(impulse: Vector3) -> void:
+	var me := get_local_player()
+	if me != null and bool(me.get("alive")):
+		(me as CharacterBody3D).velocity += impulse
+
+
+# -------------------------------------------------------------- pickups
+
+## Local player took a pickup (already granted + hidden locally).
+## Solo/host own the respawn timer; host broadcasts availability.
+func notify_pickup_taken(pickup_id: int) -> void:
+	if mode == Mode.CLIENT:
+		rpc_id(1, "pickup_taken_rpc", pickup_id)
+	else:
+		if _pickups != null:
+			_pickups.call("start_respawn_timer", pickup_id)
+		if mode == Mode.HOST:
+			rpc("pickup_state", pickup_id, false)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func pickup_taken_rpc(pickup_id: int) -> void:
+	if mode != Mode.HOST or _pickups == null:
+		return
+	if bool(_pickups.call("is_available", pickup_id)):
+		_pickups.call("set_available", pickup_id, false)
+		_pickups.call("start_respawn_timer", pickup_id)
+	rpc("pickup_state", pickup_id, false)
+
+
+## Pickups manager: respawn timer finished (solo/host only run
+## timers, so this never fires on a client).
+func notify_pickup_respawned(pickup_id: int) -> void:
+	if mode == Mode.HOST:
+		rpc("pickup_state", pickup_id, true)
+
+
+@rpc("authority", "call_remote", "reliable")
+func pickup_state(pickup_id: int, available: bool) -> void:
+	if _pickups != null:
+		_pickups.call("set_available", pickup_id, available)
 
 
 # ----------------------------------------------------------------- hud

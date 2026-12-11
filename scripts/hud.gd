@@ -16,11 +16,12 @@ var _online_button: Button = null
 var _debug_label: Label = null
 var _last_input_kind: String = "none yet"
 var _last_pad_device: int = -1
+var _last_pad_event: String = "pad: -"
 var _debug_timer: float = 0.0
 
-const HELP_KEYBOARD := "WASD move    SHIFT sprint    C crouch    SPACE jump    V camera    CLICK fire    R reload    E use drain    TAB lobby    ESC release mouse"
-const HELP_TOUCH := "LEFT STICK move    DRAG right side to look    FIRE shoot    JUMP jump    CAM switch view    RUN sprint    CRCH crouch"
-const HELP_GAMEPAD := "LEFT STICK move    RIGHT STICK look    RT/R3 fire    A jump    X use drain    B reload    Y camera    LB sprint    RB crouch    START lobby"
+const HELP_KEYBOARD := "WASD move  SHIFT sprint  C crouch  SPACE jump  V camera  CLICK fire  RMB ADS  F melee  G grenade  1/2/3+Q guns  R reload  E drain  TAB lobby"
+const HELP_TOUCH := "LEFT STICK move  DRAG look  FIRE shoot  ADS aim  MELEE hit  SWAP gun  GRENADE hold+release  JUMP  CAM view  RUN sprint  CRCH crouch"
+const HELP_GAMEPAD := "STICKS move/look  L3 run  R2 shoot  L2 ADS  R3 melee  hold R1 grenade  L1 use  TRIANGLE camera  SQUARE reload  CIRCLE crouch  CROSS jump  D-PAD guns  START lobby"
 
 @onready var health_label: Label = $HealthLabel
 @onready var ammo_label: Label = $AmmoLabel
@@ -44,7 +45,7 @@ func _ready() -> void:
 	add_child(_hurt_rect)
 	move_child(_hurt_rect, 0)
 	set_health(100)
-	set_ammo(30, 30, false)
+	set_weapon("ASSAULT RIFLE", 30, 30, false, 2)
 	set_mode(0)
 	set_speed(0.0)
 	_build_online_ui()
@@ -75,6 +76,18 @@ func _build_online_ui() -> void:
 	_online_button.add_theme_font_size_override("font_size", 20)
 	_online_button.pressed.connect(_on_online_pressed)
 	add_child(_online_button)
+	var controls_button := TouchButton.new()
+	controls_button.text = "CONTROLS"
+	controls_button.focus_mode = Control.FOCUS_NONE
+	controls_button.anchor_left = 1.0
+	controls_button.anchor_right = 1.0
+	controls_button.offset_left = -216.0
+	controls_button.offset_top = 112.0
+	controls_button.offset_right = -16.0
+	controls_button.offset_bottom = 164.0
+	controls_button.add_theme_font_size_override("font_size", 20)
+	controls_button.pressed.connect(_on_controls_pressed)
+	add_child(controls_button)
 	_build_debug_readout()
 
 
@@ -85,10 +98,10 @@ func _build_debug_readout() -> void:
 	_debug_label = Label.new()
 	_debug_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_debug_label.offset_left = 16.0
-	_debug_label.offset_top = 48.0
-	_debug_label.offset_right = 760.0
-	_debug_label.offset_bottom = 72.0
-	_debug_label.add_theme_font_size_override("font_size", 15)
+	_debug_label.offset_top = 46.0
+	_debug_label.offset_right = 1150.0
+	_debug_label.offset_bottom = 100.0
+	_debug_label.add_theme_font_size_override("font_size", 19)
 	_debug_label.add_theme_color_override("font_color", Color(0.75, 0.95, 0.85, 0.9))
 	_debug_label.add_theme_color_override("font_outline_color", Color(0.07, 0.06, 0.12))
 	_debug_label.add_theme_constant_override("outline_size", 5)
@@ -100,13 +113,19 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
 		_last_input_kind = "touch"
 	elif event is InputEventJoypadButton:
+		var jb := event as InputEventJoypadButton
 		_last_input_kind = "gamepad"
-		_last_pad_device = (event as InputEventJoypadButton).device
+		_last_pad_device = jb.device
+		_last_pad_event = "btn %d %s" % [jb.button_index,
+			"dn" if jb.pressed else "up"]
 	elif event is InputEventJoypadMotion:
 		var jm := event as InputEventJoypadMotion
-		if absf(jm.axis_value) > 0.35: # ignore stick drift noise
+		# Trigger axes always report (that's the R2 diagnostic);
+		# sticks only when well off center, to cut drift noise.
+		if jm.axis >= 4 or absf(jm.axis_value) > 0.5:
 			_last_input_kind = "gamepad"
 			_last_pad_device = jm.device
+			_last_pad_event = "axis %d = %.2f" % [jm.axis, jm.axis_value]
 	elif event is InputEventKey:
 		_last_input_kind = "keyboard"
 	elif event is InputEventMouseButton:
@@ -123,15 +142,31 @@ func _refresh_debug_readout() -> void:
 		pad_text = "pad #%d %s" % [pid, Input.get_joy_name(pid)]
 		if pads.size() > 1:
 			pad_text += " (+%d more)" % (pads.size() - 1)
-	var firing := Input.is_action_pressed("fire")
-	_debug_label.text = "INPUT %s | %s | FIRE %s" % [
-		_last_input_kind, pad_text, "ON" if firing else "off"]
+	# Live shoot/ADS pad state (whatever control they're bound
+	# to), so Ben can pull R2 and read what the game makes of it.
+	var rt := false
+	var lt := false
+	var local := get_tree().get_first_node_in_group("local_player")
+	if local != null:
+		rt = bool(local.get("rt_pressed"))
+		lt = bool(local.get("lt_pressed"))
+	var firing := Input.is_action_pressed("fire") or rt
+	_debug_label.text = "INPUT %s | %s | last %s | RT %s LT %s | FIRE %s" % [
+		_last_input_kind, pad_text, _last_pad_event,
+		"ON" if rt else "off", "ON" if lt else "off",
+		"ON" if firing else "off"]
 
 
 func _on_online_pressed() -> void:
 	var lobby := get_parent().get_node_or_null("Lobby")
 	if lobby != null:
 		lobby.call("open")
+
+
+func _on_controls_pressed() -> void:
+	var controls := get_parent().get_node_or_null("ControlsScreen")
+	if controls != null:
+		controls.call("open")
 
 
 func set_room_text(text: String) -> void:
@@ -150,13 +185,18 @@ func set_health(value: int) -> void:
 		_hurt_timer = 0.35
 	_last_hp = value
 
-func set_ammo(mag: int, mag_size: int, reloading: bool) -> void:
+func set_weapon(weapon_name: String, mag: int, _mag_size: int,
+		reloading: bool, grenades: int) -> void:
 	if ammo_label == null:
 		return
 	if reloading:
-		ammo_label.text = "RELOADING..."
+		ammo_label.text = "%s  RELOADING...  GREN %d" % [weapon_name, grenades]
 	else:
-		ammo_label.text = "AMMO %d / ∞" % mag
+		ammo_label.text = "%s  %d  GREN %d" % [weapon_name, mag, grenades]
+
+
+func set_ammo(mag: int, mag_size: int, reloading: bool) -> void:
+	set_weapon("ASSAULT RIFLE", mag, mag_size, reloading, 0)
 
 func set_mode(mode: int) -> void:
 	if mode_label == null:

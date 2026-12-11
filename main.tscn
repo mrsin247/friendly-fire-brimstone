@@ -1,4 +1,4 @@
-[gd_scene load_steps=8 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://scripts/map_builder.gd" id="1_map"]
 [ext_resource type="Script" path="res://scripts/hud.gd" id="2_hud"]
@@ -6,6 +6,9 @@
 [ext_resource type="Script" path="res://scripts/net.gd" id="5_net"]
 [ext_resource type="Script" path="res://scripts/lobby.gd" id="6_lobby"]
 [ext_resource type="Script" path="res://scripts/bots.gd" id="7_bots"]
+[ext_resource type="Script" path="res://scripts/pickups.gd" id="8_pickups"]
+[ext_resource type="Script" path="res://scripts/pad_config.gd" id="9_padconfig"]
+[ext_resource type="Script" path="res://scripts/controls_screen.gd" id="10_controls"]
 
 [sub_resource type="Environment" id="Environment_1"]
 background_mode = 1
@@ -31,10 +34,16 @@ shadow_enabled = true
 [node name="Map" type="Node3D" parent="."]
 script = ExtResource("1_map")
 
+[node name="PadConfig" type="Node" parent="."]
+script = ExtResource("9_padconfig")
+
 [node name="Players" type="Node3D" parent="."]
 
 [node name="Bots" type="Node3D" parent="."]
 script = ExtResource("7_bots")
+
+[node name="Pickups" type="Node3D" parent="."]
+script = ExtResource("8_pickups")
 
 [node name="Net" type="Node" parent="."]
 script = ExtResource("5_net")
@@ -61,7 +70,7 @@ text = "HP 100"
 [node name="AmmoLabel" type="Label" parent="HUD"]
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -240.0
+offset_left = -470.0
 offset_top = 12.0
 offset_right = -16.0
 offset_bottom = 44.0
@@ -157,3 +166,7 @@ script = ExtResource("4_touch")
 [node name="Lobby" type="CanvasLayer" parent="."]
 layer = 3
 script = ExtResource("6_lobby")
+
+[node name="ControlsScreen" type="CanvasLayer" parent="."]
+layer = 4
+script = ExtResource("10_controls")

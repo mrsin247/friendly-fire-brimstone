@@ -1,11 +1,28 @@
-# FRIENDLY FIRE & BRIMSTONE — v0.5 (Brick & Mags character models)
+# FRIENDLY FIRE & BRIMSTONE — v0.6 (trigger fix, ADS, weapons, controller setup)
 
 A switchable first-person / third-person comedy shooter in Godot 4.3+
 (tested on 4.3; Ben's Godot is 4.7), built from Ben and Gem's
 "Game Design Pitch" thread: bureaucratic mercenaries fighting turf wars
 over petty zoning disputes, in a comic-book world that knows it's failing.
 
-**v0.5 puts the first two roster characters in the game.** Ben
+**v0.6 is the controls-and-guns build.** Ben played v0.5 on a
+gamepad, loved the models, and called the problems: R2 (RT)
+didn't shoot at all on his pad, R3 shot when it should be melee,
+and his buddy's fire latched on "more like a toggle than a
+button." v0.6 fixes all three and adds what he asked for: ADS on
+left-trigger hold, a real weapons system (assault rifle, handgun,
+machine gun, frag grenades — Gem's retuned numbers), Ben's exact
+gamepad layout, and a **CONTROLS screen** (HUD button or lobby)
+that detects the pad, draws it with every control labeled by its
+action, remaps any action to any button or trigger, and runs a
+guided stick calibration. Triggers are now read raw with per-pad
+calibration (rest value learned — 0, -1, or inverted +1 — press/
+release hysteresis, release always unlatches) instead of through
+a fixed InputMap axis binding, and the HUD readout shows the last
+pad event (axis number + value, or button number) plus live RT/LT
+state so any remaining pad weirdness names itself.
+
+**v0.5 put the first two roster characters in the game.** Ben
 sent concept sheets (in `concept-art/`) and asked for models:
 Brick "The Intern" Vance and Mags "Scrapheap" Kowalski are now
 built procedurally in `scripts/character.gd` — limb pivots are
@@ -47,15 +64,18 @@ and lobby connection failures surface in plain words with a
 timeout and a CANCEL button instead of spinning silently. Still
 one placeholder rifle, no roster characters or game modes yet.
 
-## Play it on your phone (v0.5 APK)
+## Play it on your phone (v0.6 APK)
 
-`Friendly-Fire-Brimstone-v0.5.apk` — install it on the Pixel 8a
+`Friendly-Fire-Brimstone-v0.6.apk` — install it on the Pixel 8a
 (sideload: tap the APK, allow install from this source if it asks;
 if Play Protect blocks, More details → Install anyway; open it
-from Files/Downloads, not from inside Drive). Same signing key as
-v0.2–v0.4.1, so it installs right over them. GitHub release v0.5
-has the APK attached. Solo play drops you straight into the arena
-with 5 bots — no lobby needed to get a fight.
+from Files/Downloads, not from inside Drive; copy the GitHub link
+into Chrome proper if the in-app browser download leaves no file).
+Same signing key as v0.2–v0.5, so it installs right over them.
+GitHub release v0.6 has the APK attached. Solo play drops you
+straight into the arena with 5 bots — no lobby needed to get a
+fight. **Everyone in a room must be on v0.6** — the version check
+rejects older clients with a plain-words message.
 
 ## Multiplayer (v0.3, bots added v0.4)
 
@@ -73,8 +93,11 @@ behind NAT:
    roster or **LEAVE ROOM**.
 
 Up to 8 players per room. Everyone is Brick with a name tag
-(character select comes later). The rifle does Gem's assault-rifle damage (24 body / 38
-head, host-authoritative); death respawns you after 3 seconds.
+(character select comes later). All v0.6 weapons work in rooms:
+held gun syncs (remote players and bots show the right weapon),
+gun damage is shooter-reported and clamped host-side, melee and
+grenade damage are computed host-side, pickups vanish/return for
+everyone together. Death respawns you after 3 seconds.
 **Bots fight in rooms too**: the host simulates the same 5 bots and
 broadcasts them to clients, so a two-player room is a 7-fighter
 match. If connecting fails (no WiFi, relay unreachable, wrong code,
@@ -97,32 +120,100 @@ the south road of the cul-de-sac, facing the Golden Lawn Flamingo.
 
 ## Controls
 
-All three schemes drive the **same Input actions** (`project.godot`
-`[input]` section) and the same code paths in `scripts/player.gd` —
-there is no parallel movement logic for touch or gamepad.
+All three schemes drive the **same Input actions** and the same
+code paths — there is no parallel movement logic for touch or
+gamepad. Gamepad bindings and stick calibration live in
+`scripts/pad_config.gd`, persist to `user://pad_config.cfg`, and
+apply at startup; keyboard/mouse/touch are never touched by a
+remap.
+
+**Gamepad — Ben's layout (PlayStation names, Xbox in brackets)**
+- **Left stick** move, **right stick** look (calibrated — see below)
+- **L3** (left-stick click) run/sprint, with a jog animation
+- **R2 [RT]** shoot, **L2 [LT]** hold to aim down sights (ADS)
+- **R3** (right-stick click) melee knife, **R1 [RB]** grenade
+  (hold to see the dotted arc, release to throw)
+- **L1 [LB]** interact/use (storm drains)
+- **Triangle [Y]** camera, **Square [X]** reload, **Circle [B]**
+  crouch, **Cross [A]** jump
+- **D-pad left/right** cycle weapons (up/down unassigned),
+  **Start** lobby
+- In the lobby: d-pad / left stick move the selector, **Cross/A**
+  activates, **Circle/B** closes.
+
+**CONTROLS screen (HUD button, or in the lobby)** — gamepad setup:
+detects the connected pad (name/id) and draws a standard-schema
+diagram with every control labeled by its current action, live
+stick dots, and live trigger bars. Tap an action, then press any
+button or pull any trigger to bind it (conflicts swap; the screen
+says what swapped). **RESET DEFAULTS** restores Ben's layout.
+**CALIBRATE STICKS** runs the guided flow: tap START, leave the
+sticks alone (center capture), rotate both sticks in full circles
+(range capture), tap DONE — center offset, deadzone, and scale are
+computed, saved, and applied to move/look. Usable by touch, mouse,
+and gamepad (d-pad/stick navigate, Cross/A select, Circle/B back).
+While it is open, gameplay input is locked and trigger synthesis
+is suspended, so capture pulls can't shoot the gun.
+
+**Trigger handling (the v0.6 fix):** RT/LT are not InputMap axis
+bindings anymore. `pad_config.gd` polls the raw axes with per-pad
+calibration: the rest value is learned per device+axis (pads rest
+at 0, -1, or inverted +1), press/release thresholds sit relative
+to rest with hysteresis, and release always unlatches. Defaults
+listen on both axis spellings pads use (RT 5 or 7, LT 4 or 6)
+until remapped. The HUD readout (top-left) shows the last pad
+event — `axis 5 = 0.83` or `btn 8 dn` — plus live RT/LT/FIRE
+state, so pulling R2 reads back exactly what the pad sends.
 
 **Keyboard / mouse**
 - **WASD** move, **SHIFT** sprint, **C** toggle crouch (or hold **CTRL**),
   **SPACE** jump, **MOUSE** look
 - **V** switch first-person / third-person (over-the-shoulder)
-- **CLICK** fire the rifle (full-auto), **R** reload
+- **CLICK** fire, **right-mouse hold** ADS, **R** reload
+- **F** melee, **G** grenade (hold for arc, release to throw),
+  **1/2/3** direct weapon, **Q** cycle weapon
 - **E** use a storm drain (or crouch-slide into one)
-- **ESC** release the mouse (click again to grab it back)
+- **TAB** lobby, **ESC** release the mouse (click to grab it back)
 
 **Touch (shows only on touchscreens / Android)**
 - **Left virtual stick** move, **drag the right side** to look
-- **FIRE** shoot (hold), **JUMP** jump, **RLD** reload, **USE** storm drain
-- **CAM** switch first-person / third-person, **RUN** sprint (hold),
-  **CRCH** toggle crouch
+- **FIRE** shoot (hold), **ADS** aim (hold), **MELEE** knife,
+  **SWAP** cycle weapon, **GREN** grenade (hold for arc, release
+  to throw)
+- **JUMP**, **RLD** reload, **USE** storm drain, **CAM** camera,
+  **RUN** sprint (hold), **CRCH** toggle crouch
+- Hold buttons release by touch index even if the finger slides
+  off the button — fire/ADS/sprint/grenade can never latch on.
 
-**Gamepad (Bluetooth controller on Android, or any pad on desktop)**
-- **Left stick** move, **right stick** look (deadzone 0.2, so stick
-  drift doesn't move you)
-- **RT** fire (or **R3**, right-stick click), **A** jump, **X** use
-  storm drain, **B** reload, **Y** switch camera, **LB** sprint
-  (hold), **RB** crouch (hold), **START** lobby. In the lobby:
-  d-pad / left stick move the selector, **A** activates, **B**
-  closes — hosting with the default name needs no keyboard.
+## Weapons (v0.6 — Gem's retune, 100 HP baseline)
+
+Start with assault rifle + handgun. Machine guns and grenade
+refills are arena pickups (glowing ring + label, walk over,
+20s respawn): MGs on the north road and inside the strip mall,
+grenade refills at three street spots. Bots 2 and 4 carry machine
+guns; the rest keep rifles. HUD shows current weapon, mag, and
+grenade count. Infinite reserve ammo; mags refill on respawn.
+
+| Weapon | Damage body/head | Rate | Mag | ADS zoom / move | Notes |
+|---|---|---|---|---|---|
+| Assault rifle | 24 / 38 | 600 RPM auto | 30 | 1.35x / 0.85x | ADS spread tightens 65% vs hip |
+| Handgun | 28 / 48 | 360 RPM semi | 12 | 1.20x / 0.98x | 0.22s draw, 1.15x move held |
+| Machine gun | 22 / 33 | 720 RPM auto | 75 | 1.25x / 0.65x | reverse bloom: spread tightens as you hold fire; 0.82x move held |
+| Frag grenade | 115 center → 35 edge | — | 2 carried | — | 5.5m radius, 1.8s fuse after first bounce, dotted arc while held, self-damage 0.35x (grenade-jump!) |
+| Knife (melee) | 65 front / 150 back | 0.65s recovery | — | — | 1.8m magnetic lunge inside a 25° cone |
+
+ADS works in both cameras: FPS sights down the gun, TPS tightens
+over the shoulder. The shot ray always originates from the shared
+crosshair convergence point (the FPS eye) in both modes, so shots
+don't clip cover beside the reticle at windows and corners —
+verified by a TPS+ADS smoke check.
+
+Recorded for later builds (Gem, not in v0.6): battle rifle 36/58,
+marksman 52/95, sniper 85/165, RPG 140 direct / 85 splash with
+self-damage cap 30. Character abilities come next, before CTF:
+Brick's folding card table (180 HP, destructible) and Mags'
+Percussive Maintenance wrench (dual-mode melee/repair, 8s
+cooldown).
 
 ## What the greybox covers
 
@@ -146,13 +237,15 @@ there is no parallel movement logic for touch or gamepad.
 - **Bots (5):** Mags/Brick character models with BOT-n name tags
   and live HP. They roam the streets and through house interiors on a
   waypoint graph, and when they see you they strafe at range and
-  burst-fire with human-ish inaccuracy and reaction delay. Same
-  damage numbers both ways (24 body / 38 head); death flops them
+  burst-fire with human-ish inaccuracy and reaction delay. Bots 2
+  and 4 carry machine guns (22/33, longer bursts, orange tracers);
+  the rest carry rifles (24/38). Death flops them
   over with a "DOWN!" and they respawn after 4s. Count is the
   `BOT_COUNT` constant in `scripts/bots.gd`.
-- **Shooting feedback (v0.4):** fat fading tracer, muzzle flash,
-  gun kick, synthesized rifle crack, impact puffs, damage numbers
-  on bots, bigger hit marker (gold on headshots), red hurt flash.
+- **Shooting feedback:** fat fading tracer (color/width per gun),
+  muzzle flash, gun kick, synthesized per-gun cracks, impact
+  puffs, damage numbers, bigger hit marker (gold on headshots),
+  red hurt flash, victim model flash, explosion shake + KA-BOOM.
 - **Trampolines (3):** bounce pads that launch you ~7.8m up with a
   horizontal boost in your input direction — enough to clear roofs.
 - **Storm drains (2 pairs):** hop in with E or by crouch-sliding in;
@@ -191,7 +284,7 @@ Change one, run the scene, feel it.
 |---|---|---|
 | GRAVITY | 22.0 | m/s² — snappy arcade gravity, not 9.8 |
 | WALK_SPEED | 6.5 | m/s |
-| SPRINT_SPEED | 9.5 | m/s |
+| SPRINT_SPEED | 11.0 | m/s (~1.7x walk, L3 run) |
 | CROUCH_SPEED | 3.2 | m/s |
 | JUMP_VELOCITY | 9.2 | m/s (~1.9m peak) |
 | GROUND_ACCEL | 65.0 | m/s² toward wish direction on ground |
@@ -203,29 +296,25 @@ Change one, run the scene, feel it.
 | AIM_DISTANCE | 100.0 | m — far aim point when nothing is hit |
 | TPS_BACK / TPS_RIGHT / TPS_UP | 3.4 / 0.7 / 0.55 | m — over-the-shoulder camera offset |
 
-### Weapon speed multipliers (`scripts/weapon.gd`)
+### Weapons (`scripts/weapon.gd` WEAPONS table)
 
-| Constant | Default | What it does |
-|---|---|---|
-| SPEED_MULT (rifle) | 1.0 | current weapon's move-speed multiplier |
-| Knife / Handgun | 1.15x | defined in the tuning notes — no such weapon yet |
-| Machine Gun | 0.82x | defined in the tuning notes — no such weapon yet |
-
-### Rifle (`scripts/weapon.gd`)
-
-| Constant | Default | What it does |
-|---|---|---|
-| FIRE_INTERVAL | 0.092 | s between shots (~650 RPM) |
-| MAG_SIZE | 30 | rounds per mag (infinite reserve in greybox) |
-| RELOAD_TIME | 1.4 | s |
-| RANGE | 200.0 | m hitscan range |
+Per-weapon: damage body/head, interval (RPM), mag, reload, auto/
+semi, move-speed multiplier, draw time, kick, hip spread, tracer
+color/width, sound, ADS zoom / ADS move multiplier / ADS spread
+multiplier. Numbers are Gem's retune — see the Weapons table
+above. Grenade constants: `scripts/grenade.gd` (fuse 1.8s after
+first bounce, bounce 0.45) and `scripts/net.gd`
+(EXPLOSION_RADIUS 5.5, DAMAGE 115→35, SELF_MULT 0.35). Melee:
+`scripts/player.gd` (65/150, 0.65s cooldown, 1.8m magnet lunge,
+25° cone). ADS camera: `scripts/player.gd` (TPS back/right/up
+2.2/0.85/0.5 aimed vs 3.4/0.7/0.55 hip, sensitivity x0.55).
 
 ### Bots (`scripts/bot.gd`, `scripts/bots.gd`)
 
 | Constant | Default | What it does |
 |---|---|---|
 | BOT_COUNT | 5 | bots in solo and in every multiplayer room |
-| DAMAGE_BODY / DAMAGE_HEAD | 24 / 38 | Gem's assault-rifle numbers, both ways |
+| DAMAGE_BODY / DAMAGE_HEAD | 24 / 38 rifle, 22 / 33 MG (bots 2+4) | Gem's numbers |
 | SIGHT_RANGE / FIRE_RANGE | 60 / 55 | m — spot you / open fire |
 | REACTION_TIME | 0.45 | s before the first burst after spotting you |
 | BURST_MIN..MAX / BURST_INTERVAL | 4–7 / 0.14s | burst length and bot fire rate |
@@ -307,13 +396,17 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `scripts/player.gd` | Movement + FPS/TPS camera rig + shared aim point |
 | `scripts/character.gd` | Brick & Mags models: procedural primitives, limb-pivot animation (idle/run/aim/flop), hit flash |
 | `concept-art/` | Ben's concept sheets: Brick/Mags turnarounds, roster, arena poster, environment study |
-| `scripts/weapon.gd` | Hitscan rifle: fire, tracer, reload, hit marker |
+| `scripts/weapon.gd` | Arsenal: AR/handgun/MG viewmodels, fire, tracers, reload, grenade count |
+| `scripts/pad_config.gd` | Gamepad bindings (any action → any button/trigger), trigger calibration, stick calibration, persistence |
+| `scripts/controls_screen.gd` | CONTROLS screen: pad diagram, remap capture, guided calibration |
+| `scripts/grenade.gd` | Thrown grenade: ballistics, bounce, fuse-after-bounce, KA-BOOM |
+| `scripts/pickup.gd` / `scripts/pickups.gd` | Arena pickups: MG + grenade refills, respawn, MP sync via Net |
 | `scripts/touch_controls.gd` | Touch layer: virtual stick, drag-look, action buttons |
 | `scripts/touch_button.gd` | Button that answers real screen touches (mouse emulation is off) |
 | `scripts/map_builder.gd` | Builds the arena at runtime + bot waypoint graph |
 | `scripts/bot.gd` | Bot fighter: AI (roam/engage/strafe/burst), puppet mode |
 | `scripts/bots.gd` | Bot manager: spawn, host simulation, client puppets, pathfinding |
-| `scripts/sfx.gd` | Synthesized rifle-crack sound (no audio assets) |
+| `scripts/sfx.gd` | Synthesized sounds per gun + melee/explosion/pickup (no audio assets) |
 | `scripts/trampoline.gd` | Trampoline bounce |
 | `scripts/storm_drain.gd` | Drain teleport pairs |
 | `scripts/target.gd` | Shooting targets that tip over |
@@ -328,7 +421,7 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `shaders/outline.gdshader` | Inverted-hull outline shader |
 | `export_presets.cfg` | Android export preset (APK, package `com.timberpocket.friendlyfire`) |
 | `friendly-fire-release.keystore` | **Release signing key — never lose this, never share it.** Same key signs every version so updates install over the old one. Passwords in `keystore.properties` (mode 600). Note: this JDK's keytool stores the key under the *store* password, so both passwords in the file are the same value. |
-| `Friendly-Fire-Brimstone-v0.4.1.apk` | Signed v0.4 APK (also on GitHub release v0.4) |
+| `Friendly-Fire-Brimstone-v0.6.apk` | Signed v0.6 APK (also on GitHub release v0.6) |
 
 ## Verification (this machine, Godot 4.3 headless + Xvfb)
 
@@ -471,16 +564,71 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
   APK is 45,601,568 bytes, sha256
   `c6273519c6f7b11cb8294d4ffe5c43efa0d40e18ac48734ea48d277065fbb28f`.
 
+### v0.6 trigger/ADS/weapons/controls verification
+
+- All 23 scripts pass `--check-only`: 0 errors. Headless run of
+  the main scene, 300 frames: 0 script errors. Xvfb run, 300
+  frames: 0 script errors (ALSA no-sound-card noise only).
+- Extended smoke test PASS (84 checks), including the new v0.6
+  checks: R3 presses melee not fire; trigger calibration state
+  machine for rest-0, rest--1, and inverted rest-+1 pads (press +
+  unlatch each); ADS amount rises on hold and releases; a TPS+ADS
+  shot hits a bot (shared crosshair convergence in both cameras);
+  handgun and machine-gun shots damage bots; MG pickup grants +
+  auto-draws + consumes; melee front 65 / backstab 150 kills;
+  grenade hold shows the dotted arc, release throws and consumes,
+  grenade explodes after bounce + 1.8s fuse; explosion center 115
+  kills a bot and self-damage is reduced (~40); grenade pickup
+  refills; sprint reaches ~11 m/s; touch FIRE slide-off release
+  unlatches; controls screen opens with gameplay locked and pad
+  synthesis suspended; remap capture binds melee to Triangle and
+  swaps camera onto R3 with the InputMap rebuilt; bindings
+  save/load round-trip; reset restores Ben's layout; stick
+  calibration math on synthetic samples (offset center + 0.8
+  reach → rest reads ~0, full deflection reads ~1) — plus all
+  v0.4/v0.4.1/v0.5 checks (bots, doorway pathing, pit respawn,
+  lobby hosting, models).
+- **Multiplayer regression: two headless clients against the
+  deployed relay PASS both sides** — roster 2, movement sync both
+  ways (12.5m / 9.1m), host-authoritative damage 100 → 76, 5 bots
+  both sides. Same egress-forwarder caveat as before (relay, DO,
+  protocol, netcode are the real deployed ones; only the last hop
+  differs). Forwarder note: pin its TLS to 1.2 — Godot's mbedtls
+  drops the connection with an invalid-record error (-0x6c00) on
+  OpenSSL TLS 1.3 post-handshake records.
+- Xvfb screenshots verified FPS ADS sight alignment, TPS ADS
+  over-shoulder framing, grenade arc dots, and the CONTROLS /
+  calibration screens at 1280x720.
+- APK v0.6 verified: `apksigner verify` passes (v1/v2/v3, 1
+  signer, same key as v0.2–v0.5); `aapt dump badging` shows
+  versionCode 7, versionName 0.6, INTERNET permission, native-code
+  arm64-v8a + armeabi-v7a, no split attributes; `zipalign -c`
+  clean; relay sources and concept art excluded. APK is
+  45,680,157 bytes, sha256
+  `ff8b399c6266b8a438372b9ace3e471f793945d36c7ff12781aae45d160f4aae`.
+
 ## Honest gaps
 
-- **v0.4 ran on Ben's Pixel 8a** — and exposed the input bugs
-  v0.4.1 fixes: touch buttons dead (mouse emulation off + Button
-  is mouse-only), joypad bindings locked to device 0, lobby A
-  doing nothing. **v0.4.1 has not run on his phone yet**; whether
-  he plays touch or gamepad is still unconfirmed, which is why
-  both paths were fixed and the HUD readout names the input the
-  game sees. Bot difficulty feel and interior fights are still
-  his verdict to give.
+- **v0.5 ran on Ben's phone with his gamepad** — models praised,
+  but R2 didn't shoot, R3 shot instead of melee, and his buddy's
+  fire latched. v0.6's trigger calibration, Ben's exact layout,
+  remap screen, and HUD pad readout are built to close that out,
+  but **none of it has run on his actual pad yet**: if R2 still
+  doesn't fire, the readout line (`axis N = value`, RT ON/off) and
+  the CONTROLS diagram's live trigger bars will show what his pad
+  really sends, and he can bind SHOOT to whatever it reports.
+  ADS feel, weapon balance, grenade arc, and calibration flow are
+  likewise his verdict to give.
+- Remap capture binds Circle/B like any other button (it does not
+  cancel capture — tap the screen, Esc, or wait out the 10s timer
+  to cancel), because B is a legitimate binding (crouch default).
+  Controls-screen navigation itself always uses standard-schema
+  d-pad/Cross/Circle, even after remapping gameplay actions.
+- Explosion damage numbers show on the host/solo side; clients see
+  the KA-BOOM, HP change, and knockback but no per-victim number.
+  Pickup grants are optimistic on the taker's client (host
+  confirms availability); two players grabbing the same pickup in
+  the same instant could both get it — friends-game acceptable.
 - **HOST ROOM on Ben's phone**: v0.3 failed silently, v0.4 made
   failures readable (connecting state, 12s timeout, plain-words
   errors, CANCEL) — but the tap/press itself never reached the
@@ -524,4 +672,4 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 - The cul-de-sac shooting targets are local-only per client, not
   synchronized between players.
 - Firebase profiles / XP / items / friends are queued after this
-  build. Nothing account-based is in v0.4.
+  build. Nothing account-based is in v0.6.

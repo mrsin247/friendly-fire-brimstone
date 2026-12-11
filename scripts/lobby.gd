@@ -123,6 +123,13 @@ func _build() -> void:
 	_leave_button.pressed.connect(_on_leave_pressed)
 	vbox.add_child(_leave_button)
 
+	var controls_button := _button("CONTROLS / GAMEPAD SETUP", 22)
+	controls_button.pressed.connect(func() -> void:
+		var controls := get_parent().get_node_or_null("ControlsScreen")
+		if controls != null:
+			controls.call("open"))
+	vbox.add_child(controls_button)
+
 	_close_button = _button("BACK TO GAME", 22)
 	_close_button.pressed.connect(close)
 	vbox.add_child(_close_button)
@@ -240,6 +247,10 @@ func _set_touch_active(active: bool) -> void:
 ## hosting/joining with the default name works pad-only.
 func _input(event: InputEvent) -> void:
 	if not visible:
+		return
+	# Controls screen sits above the lobby and owns pad input.
+	var controls := get_parent().get_node_or_null("ControlsScreen")
+	if controls != null and bool(controls.get("is_open")):
 		return
 	# LineEdit, like Button, only listens for mouse — with mouse
 	# emulation off, taps never focus the name/code fields. Focus

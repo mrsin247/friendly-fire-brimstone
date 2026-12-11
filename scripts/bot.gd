@@ -21,8 +21,10 @@ const Sfx := preload("res://scripts/sfx.gd")
 
 # --- tuning (named constants, README table) ---
 const MAX_HP: int = 100
-const DAMAGE_BODY: int = 24
+const DAMAGE_BODY: int = 24 # assault rifle (Gem)
 const DAMAGE_HEAD: int = 38
+const MG_DAMAGE_BODY: int = 22 # machine gun (Gem), bots 2 + 4
+const MG_DAMAGE_HEAD: int = 33
 const ROAM_SPEED: float = 4.2
 const ENGAGE_SPEED: float = 4.8
 const SIGHT_RANGE: float = 60.0
@@ -40,6 +42,7 @@ const GRAVITY: float = 22.0 # same as the player (Gem's number)
 const TRACER_COLOR := Color(1.0, 0.35, 0.25)
 
 var bot_id: int = 1
+var weapon_id: String = "ar" # bots 2 + 4 carry the machine gun
 var display_name: String = "BOT-1"
 var simulated: bool = true
 var hp: int = MAX_HP
@@ -80,6 +83,9 @@ var _has_target: bool = false
 
 func setup(p_bot_id: int, p_simulated: bool, manager: Node) -> void:
 	bot_id = p_bot_id
+	# Deterministic by id so host sim and client puppets agree
+	# on the held gun with no extra sync: bots 2 + 4 carry MGs.
+	weapon_id = "mg" if p_bot_id in [2, 4] else "ar"
 	display_name = "BOT-%d" % p_bot_id
 	simulated = p_simulated
 	_manager = manager
@@ -102,6 +108,7 @@ func _ready() -> void:
 	_character = CharacterScript.new()
 	_character.setup("mags" if bot_id % 2 == 1 else "brick")
 	add_child(_character)
+	_character.call("set_weapon", weapon_id)
 	_prev_pos = global_position
 	# Name tag with live HP.
 	_name_tag = Label3D.new()
@@ -115,7 +122,7 @@ func _ready() -> void:
 	add_child(_name_tag)
 	_update_tag()
 	_shot_player = AudioStreamPlayer3D.new()
-	_shot_player.stream = Sfx.shot_stream()
+	_shot_player.stream = Sfx.stream("mg" if weapon_id == "mg" else "ar")
 	_shot_player.volume_db = -14.0
 	_shot_player.max_distance = 70.0
 	_shot_player.position = Vector3(0.0, 1.3, 0.0)
@@ -468,13 +475,16 @@ func _update_firing(delta: float, dist: float) -> void:
 	_fire_timer -= delta
 	if _fire_timer > 0.0:
 		return
-	_fire_timer = BURST_INTERVAL
+	# MG bots: longer, faster bursts, longer reload-ish pause.
+	_fire_timer = 0.11 if weapon_id == "mg" else BURST_INTERVAL
 	if _burst_left <= 0:
-		_burst_left = randi_range(BURST_MIN, BURST_MAX)
+		_burst_left = randi_range(9, 15) if weapon_id == "mg" \
+			else randi_range(BURST_MIN, BURST_MAX)
 	_burst_left -= 1
 	_shoot_at_target(dist)
 	if _burst_left <= 0:
-		_burst_pause = randf_range(BURST_PAUSE_MIN, BURST_PAUSE_MAX)
+		_burst_pause = randf_range(1.1, 1.7) if weapon_id == "mg" \
+			else randf_range(BURST_PAUSE_MIN, BURST_PAUSE_MAX)
 
 
 func _shoot_at_target(dist: float) -> void:
@@ -507,11 +517,18 @@ func _shoot_at_target(dist: float) -> void:
 			var victim := collider as Node3D
 			var headshot: bool = end.y - victim.global_position.y > 1.35
 			if _manager != null:
+				var dmg := (MG_DAMAGE_HEAD if headshot else MG_DAMAGE_BODY) \
+					if weapon_id == "mg" \
+					else (DAMAGE_HEAD if headshot else DAMAGE_BODY)
 				_manager.call("on_bot_hit_player", bot_id,
-					int(victim.get("peer_id")), DAMAGE_HEAD if headshot else DAMAGE_BODY)
-	WeaponFx.spawn_tracer(get_parent(), from, end, TRACER_COLOR, 0.07)
+					int(victim.get("peer_id")), dmg)
+	if weapon_id == "mg":
+		WeaponFx.spawn_tracer(get_parent(), from, end,
+			Color(1.0, 0.55, 0.15), 0.11)
+	else:
+		WeaponFx.spawn_tracer(get_parent(), from, end, TRACER_COLOR, 0.07)
 	if _shot_player != null:
 		_shot_player.pitch_scale = randf_range(0.92, 1.05)
 		_shot_player.play()
 	if _manager != null:
-		_manager.call("on_bot_shot", from, end, hit_player)
+		_manager.call("on_bot_shot", from, end, hit_player, weapon_id)
