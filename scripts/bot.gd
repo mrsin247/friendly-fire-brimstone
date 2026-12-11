@@ -1,9 +1,9 @@
 extends CharacterBody3D
 ## Friendly Fire & Brimstone — bot fighter (v0.4).
 ##
-## Toon capsule in crimson (a color no player palette entry uses)
-## with a BOT-n name tag, a visor stripe and a chunky gun so it
-## reads as a bad guy at distance. Two modes:
+## Roster character model (v0.5: odd bots are Mags, even bots
+## are Brick — scripts/character.gd) with a BOT-n name tag and
+## live HP. Two modes:
 ##   simulated — solo / host: full AI here (roam the road graph,
 ##     engage players in sight, strafe, burst-fire with human-ish
 ##     inaccuracy and reaction delay, die and respawn).
@@ -16,6 +16,7 @@ extends CharacterBody3D
 ## or host); this node reports events up through the Bots manager.
 
 const WeaponFx := preload("res://scripts/weapon.gd")
+const CharacterScript := preload("res://scripts/character.gd")
 const Sfx := preload("res://scripts/sfx.gd")
 
 # --- tuning (named constants, README table) ---
@@ -36,7 +37,6 @@ const BURST_PAUSE_MAX: float = 1.2
 const SPREAD_DEGREES: float = 2.1 # aim cone half-angle; human, not aimbot
 const RESPAWN_TIME: float = 4.0
 const GRAVITY: float = 22.0 # same as the player (Gem's number)
-const BOT_COLOR := Color(0.843, 0.149, 0.239) # crimson #D7263D
 const TRACER_COLOR := Color(1.0, 0.35, 0.25)
 
 var bot_id: int = 1
@@ -46,10 +46,9 @@ var hp: int = MAX_HP
 var alive: bool = true
 
 var _manager: Node = null # scripts/bots.gd
-var _body_mesh: MeshInstance3D = null
-var _body_mat: ShaderMaterial = null
+var _character: Node3D = null
 var _name_tag: Label3D = null
-var _flash_timer: float = 0.0
+var _prev_pos: Vector3 = Vector3.ZERO # puppet speed estimate
 var _shot_player: AudioStreamPlayer3D = null
 
 # AI state (simulated only)
@@ -98,57 +97,12 @@ func _ready() -> void:
 	cs.shape = cap_shape
 	cs.position = Vector3(0.0, 0.85, 0.0)
 	add_child(cs)
-	# Body: crimson toon capsule.
-	_body_mesh = MeshInstance3D.new()
-	var cap := CapsuleMesh.new()
-	cap.radius = 0.4
-	cap.height = 1.7
-	_body_mesh.mesh = cap
-	_body_mesh.position = Vector3(0.0, 0.85, 0.0)
-	_body_mat = ShaderMaterial.new()
-	_body_mat.shader = preload("res://shaders/toon.gdshader")
-	_body_mat.set_shader_parameter("albedo", BOT_COLOR)
-	_body_mat.set_shader_parameter("ink_color", Color(0.07, 0.06, 0.12))
-	_body_mesh.material_override = _body_mat
-	add_child(_body_mesh)
-	# Visor stripe + chunky gun so facing reads at distance.
-	var dark := ShaderMaterial.new()
-	dark.shader = preload("res://shaders/toon.gdshader")
-	dark.set_shader_parameter("albedo", Color(0.10, 0.10, 0.14))
-	dark.set_shader_parameter("ink_color", Color(0.07, 0.06, 0.12))
-	var visor := MeshInstance3D.new()
-	var vb := BoxMesh.new()
-	vb.size = Vector3(0.55, 0.16, 0.2)
-	visor.mesh = vb
-	visor.position = Vector3(0.0, 1.42, -0.32)
-	visor.material_override = dark
-	add_child(visor)
-	var gun := MeshInstance3D.new()
-	var gb := BoxMesh.new()
-	gb.size = Vector3(0.12, 0.16, 0.85)
-	gun.mesh = gb
-	gun.position = Vector3(0.28, 1.15, -0.55)
-	gun.material_override = dark
-	add_child(gun)
-	# Antenna ball: silly silhouette, easy to spot.
-	var ant := MeshInstance3D.new()
-	var ab := BoxMesh.new()
-	ab.size = Vector3(0.05, 0.45, 0.05)
-	ant.mesh = ab
-	ant.position = Vector3(0.0, 1.9, 0.0)
-	ant.material_override = dark
-	add_child(ant)
-	var ball := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 0.13
-	sm.height = 0.26
-	ball.mesh = sm
-	ball.position = Vector3(0.0, 2.18, 0.0)
-	var ball_mat := StandardMaterial3D.new()
-	ball_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	ball_mat.albedo_color = Color(0.965, 0.886, 0.498)
-	ball.material_override = ball_mat
-	add_child(ball)
+	# Roster model: odd bots Mags, even bots Brick (mix reads
+	# clearly across the arena; tags still say BOT-n).
+	_character = CharacterScript.new()
+	_character.setup("mags" if bot_id % 2 == 1 else "brick")
+	add_child(_character)
+	_prev_pos = global_position
 	# Name tag with live HP.
 	_name_tag = Label3D.new()
 	_name_tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -253,11 +207,9 @@ func _set_collision_enabled(enabled: bool) -> void:
 
 
 func _flash() -> void:
-	# Visible hit reaction: white flash + scale pop.
-	_flash_timer = 0.12
-	if _body_mat != null:
-		_body_mat.set_shader_parameter("albedo", Color(1, 1, 1))
-	scale = Vector3.ONE * 1.1
+	# Visible hit reaction: model pops white briefly.
+	if _character != null:
+		_character.call("flash")
 
 
 # ------------------------------------------------------------ puppet
@@ -281,18 +233,24 @@ func set_target_state(pos: Vector3, yaw: float, p_hp: int, p_alive: bool) -> voi
 
 
 func _process(delta: float) -> void:
-	if _flash_timer > 0.0:
-		_flash_timer -= delta
-		if _flash_timer <= 0.0:
-			if _body_mat != null:
-				_body_mat.set_shader_parameter("albedo", BOT_COLOR)
-			scale = Vector3.ONE
-	if simulated:
-		return
-	if _has_target and alive:
+	if not simulated and _has_target and alive:
 		var t := 1.0 - exp(-14.0 * delta)
 		global_position = global_position.lerp(_target_pos, t)
 		rotation.y = lerp_angle(rotation.y, _target_yaw, t)
+	# Procedural character animation, both modes.
+	if _character != null and alive and delta > 0.0:
+		var speed: float
+		var aiming: bool
+		if simulated:
+			speed = Vector3(velocity.x, 0.0, velocity.z).length()
+			aiming = _target != null
+		else:
+			var moved := global_position - _prev_pos
+			moved.y = 0.0
+			speed = moved.length() / delta
+			aiming = true
+		_character.call("animate", delta, speed, aiming, false, 0.0)
+	_prev_pos = global_position
 
 
 # ---------------------------------------------------------------- AI

@@ -32,6 +32,7 @@ extends CharacterBody3D
 ## buttons (see scripts/touch_controls.gd).
 
 const WeaponScript := preload("res://scripts/weapon.gd")
+const CharacterScript := preload("res://scripts/character.gd")
 
 # --- Gem's physics numbers (tuning table in README.md) ---
 const GRAVITY: float = 22.0
@@ -91,8 +92,9 @@ var _has_target: bool = false
 @onready var weapon: WeaponScript = $Head/GunPivot
 @onready var collision_shape: CollisionShape3D = $CollisionShape3D
 
-var body_mesh: MeshInstance3D = null
+var character: Node3D = null # Brick model (scripts/character.gd)
 var name_tag: Label3D = null
+var _prev_pos: Vector3 = Vector3.ZERO # remote speed estimate for animation
 
 
 func setup(p_peer_id: int, p_is_local: bool, p_name: String, p_color: Color) -> void:
@@ -113,21 +115,15 @@ func _ready() -> void:
 	collision_layer = 1
 	collision_mask = 2
 	floor_snap_length = 0.3
-	# Greybox body. Local player: visible only in TPS (the FPS camera
-	# sits inside it). Remote players: always visible.
-	body_mesh = MeshInstance3D.new()
-	var cap := CapsuleMesh.new()
-	cap.radius = 0.4
-	cap.height = 1.7
-	body_mesh.mesh = cap
-	body_mesh.position = Vector3(0.0, 0.85, 0.0)
-	var m := ShaderMaterial.new()
-	m.shader = preload("res://shaders/toon.gdshader")
-	m.set_shader_parameter("albedo", player_color)
-	m.set_shader_parameter("ink_color", Color(0.07, 0.06, 0.12))
-	body_mesh.material_override = m
-	body_mesh.visible = not is_local
-	add_child(body_mesh)
+	# Brick model (v0.5; character select is a later build, so
+	# everyone is Brick for now). Local player: visible only in
+	# TPS (the FPS camera sits inside him). Remote: always.
+	# Collision stays the capsule in player.tscn.
+	character = CharacterScript.new()
+	character.setup("brick")
+	character.visible = not is_local
+	add_child(character)
+	_prev_pos = global_position
 	# Name tag above the head (remote players only — you know who
 	# you are). Billboarded, proper depth so walls still hide people.
 	name_tag = Label3D.new()
@@ -151,6 +147,7 @@ func _ready() -> void:
 		cam_fps.current = false
 		cam_tps.current = false
 		weapon.set_process(false)
+		weapon.set_viewmodel_visible(false) # Brick holds his own rifle
 		set_physics_process(false)
 		set_process_unhandled_input(false)
 		_target_pos = global_position
@@ -230,8 +227,10 @@ func toggle_camera() -> void:
 	camera_mode = 1 - camera_mode
 	cam_fps.current = camera_mode == 0
 	cam_tps.current = camera_mode == 1
-	if body_mesh != null:
-		body_mesh.visible = alive and camera_mode == 1
+	if character != null:
+		character.visible = alive and camera_mode == 1
+	# TPS: Brick holds his own rifle; FPS: viewmodel gun.
+	weapon.set_viewmodel_visible(camera_mode == 0)
 	var hud := _get_hud()
 	if hud != null:
 		hud.call("set_mode", camera_mode)
@@ -266,8 +265,14 @@ func set_hp(value: int) -> void:
 
 func set_dead(dead: bool) -> void:
 	alive = not dead
-	if body_mesh != null:
-		body_mesh.visible = alive and (not is_local or camera_mode == 1)
+	if character != null:
+		if is_local:
+			# FPS camera is inside Brick; hide him as before.
+			character.visible = alive and camera_mode == 1
+		else:
+			# Remote: comic death flop, body stays on the ground.
+			character.visible = true
+			character.call("set_dead_flop", dead)
 	if name_tag != null:
 		name_tag.visible = alive and not is_local
 	weapon.visible = alive
@@ -284,6 +289,8 @@ func respawn_at(pos: Vector3) -> void:
 	_has_target = true
 	set_hp(MAX_HP)
 	set_dead(false)
+	if character != null:
+		character.call("set_dead_flop", false)
 
 
 func _update_tps_camera() -> void:
@@ -469,6 +476,12 @@ func _process(delta: float) -> void:
 			crouching = _target_crouch
 			var target_y: float = EYE_CROUCH if crouching else EYE_STAND
 			head.position.y = move_toward(head.position.y, target_y, CROUCH_LERP_RATE * delta)
+		if character != null and alive and delta > 0.0:
+			var moved := global_position - _prev_pos
+			moved.y = 0.0
+			character.call("animate", delta, moved.length() / delta,
+				true, crouching, head.rotation.x)
+		_prev_pos = global_position
 		return
 	# Firing is polled here so mouse, gamepad RT (axis 5), and the touch
 	# FIRE button (which presses the same action) all take one path.
@@ -487,6 +500,10 @@ func _process(delta: float) -> void:
 	if camera_mode == 1:
 		_update_tps_camera()
 	var hud := _get_hud()
+	var h_speed: float = Vector3(velocity.x, 0.0, velocity.z).length()
 	if hud != null:
-		var h_speed: float = Vector3(velocity.x, 0.0, velocity.z).length()
 		hud.call("set_speed", h_speed)
+	if character != null and alive:
+		character.call("animate", delta, h_speed,
+			camera_mode == 1 or Input.is_action_pressed("fire"),
+			crouching, _pitch)

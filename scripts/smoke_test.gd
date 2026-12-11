@@ -111,6 +111,20 @@ func _process(_delta: float) -> bool:
 				"waypoint graph built (%d nodes)" % (map.get("waypoints") as Array).size())
 			for i in range(1, 6):
 				_bot_start[i] = _bot(i).global_position
+			# v0.5: roster models — player is Brick, bots mix
+			# Mags (odd) and Brick (even), each with limb pivots.
+			var pchar: Node = _player.get("character")
+			_check(pchar != null and String(pchar.get("kind")) == "brick",
+				"local player model is Brick")
+			_check(pchar != null and pchar.get_node_or_null("Root/Torso/ArmR/Rifle") != null,
+				"Brick holds a rifle")
+			var kinds_ok := true
+			for i in range(1, 6):
+				var bchar: Node = _bot(i).get("_character")
+				var want := "mags" if i % 2 == 1 else "brick"
+				if bchar == null or String(bchar.get("kind")) != want:
+					kinds_ok = false
+			_check(kinds_ok, "bots wear Mags/Brick models in a mix")
 		8:
 			# v0.4.1: every joypad binding must accept ANY device,
 			# and fire must have the R3 button fallback beside RT.

@@ -36,6 +36,7 @@ var _flash_timer: float = 0.0
 var _kick: float = 0.0
 var _base_pos: Vector3 = Vector3.ZERO
 var _shot_player: AudioStreamPlayer = null
+var _view_parts: Array[MeshInstance3D] = [] # gun boxes (not the flash)
 
 
 func _ready() -> void:
@@ -53,6 +54,14 @@ func get_speed_mult() -> float:
 
 func set_firing(value: bool) -> void:
 	firing = value
+
+
+## FPS shows the viewmodel gun; TPS / remote players hold the
+## character model's rifle instead, so hide these boxes (the
+## muzzle flash and tracer origin stay where they are).
+func set_viewmodel_visible(value: bool) -> void:
+	for part in _view_parts:
+		part.visible = value
 
 
 func start_reload() -> void:
@@ -142,6 +151,7 @@ func _add_box(pos: Vector3, size: Vector3, mat: Material, outline_width: float) 
 	mi.position = pos
 	mi.material_override = mat
 	add_child(mi)
+	_view_parts.append(mi)
 	var o := MeshInstance3D.new()
 	o.mesh = bm
 	o.position = pos
@@ -151,6 +161,7 @@ func _add_box(pos: Vector3, size: Vector3, mat: Material, outline_width: float) 
 	om.set_shader_parameter("outline_width", outline_width)
 	o.material_override = om
 	add_child(o)
+	_view_parts.append(o)
 
 
 func _process(delta: float) -> void:

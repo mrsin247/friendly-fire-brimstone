@@ -1,11 +1,27 @@
-# FRIENDLY FIRE & BRIMSTONE — Greybox v0.4.1 (input hotfix APK)
+# FRIENDLY FIRE & BRIMSTONE — v0.5 (Brick & Mags character models)
 
 A switchable first-person / third-person comedy shooter in Godot 4.3+
 (tested on 4.3; Ben's Godot is 4.7), built from Ben and Gem's
 "Game Design Pitch" thread: bureaucratic mercenaries fighting turf wars
 over petty zoning disputes, in a comic-book world that knows it's failing.
 
-**v0.4.1 is an input hotfix on top of v0.4.** Ben installed v0.4
+**v0.5 puts the first two roster characters in the game.** Ben
+sent concept sheets (in `concept-art/`) and asked for models:
+Brick "The Intern" Vance and Mags "Scrapheap" Kowalski are now
+built procedurally in `scripts/character.gd` — limb pivots are
+the animation rig, so idle bob, run cycle with arm/leg swing,
+gun-hold aim pose, and death flop are all posed in code. You
+play as Brick (visible in third person; FPS keeps the viewmodel
+rifle), bots wear a Mags/Brick mix under their BOT-n tags, and
+multiplayer remotes are Brick until character select lands.
+Silhouettes and palettes match the sheets: Brick is the boxy
+intern (yellow safety helmet, glasses, navy utility vest, red
+tie, big tan backpack); Mags is the inverted triangle
+(rust-orange apron, oversized brass mech left arm, goggles up,
+ponytail, tool belt). Collision is still the capsule; damage
+numbers unchanged. Vex, Brenda, and Barnaby are not modeled yet.
+
+**v0.4.1 was an input hotfix on top of v0.4.** Ben installed v0.4
 and still couldn't shoot or host. Root causes found in code:
 (1) the project disables mouse-from-touch emulation, and Godot's
 Button only listens for mouse buttons — so every on-screen button
@@ -31,13 +47,13 @@ and lobby connection failures surface in plain words with a
 timeout and a CANCEL button instead of spinning silently. Still
 one placeholder rifle, no roster characters or game modes yet.
 
-## Play it on your phone (v0.4.1 APK)
+## Play it on your phone (v0.5 APK)
 
-`Friendly-Fire-Brimstone-v0.4.1.apk` — install it on the Pixel 8a
+`Friendly-Fire-Brimstone-v0.5.apk` — install it on the Pixel 8a
 (sideload: tap the APK, allow install from this source if it asks;
 if Play Protect blocks, More details → Install anyway; open it
 from Files/Downloads, not from inside Drive). Same signing key as
-v0.2/v0.3/v0.4, so it installs right over them. GitHub release v0.4.1
+v0.2–v0.4.1, so it installs right over them. GitHub release v0.5
 has the APK attached. Solo play drops you straight into the arena
 with 5 bots — no lobby needed to get a fight.
 
@@ -56,8 +72,8 @@ behind NAT:
    waiting room. Close it and play; reopen it any time to check the
    roster or **LEAVE ROOM**.
 
-Up to 8 players per room. Everyone is a colored toon capsule with a
-name tag. The rifle does Gem's assault-rifle damage (24 body / 38
+Up to 8 players per room. Everyone is Brick with a name tag
+(character select comes later). The rifle does Gem's assault-rifle damage (24 body / 38
 head, host-authoritative); death respawns you after 3 seconds.
 **Bots fight in rooms too**: the host simulates the same 5 bots and
 broadcasts them to clients, so a two-player room is a 7-fighter
@@ -127,8 +143,8 @@ there is no parallel movement logic for touch or gamepad.
   roads and the west ring, each crossed by one narrow plank
   bridge. Falling in — or off the island edge — is death and a
   respawn, for players and bots alike.
-- **Bots (5):** crimson toon capsules with BOT-n name tags and
-  live HP. They roam the streets and through house interiors on a
+- **Bots (5):** Mags/Brick character models with BOT-n name tags
+  and live HP. They roam the streets and through house interiors on a
   waypoint graph, and when they see you they strafe at range and
   burst-fire with human-ish inaccuracy and reaction delay. Same
   damage numbers both ways (24 body / 38 head); death flops them
@@ -289,6 +305,8 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `main.tscn` | Main scene: environment, sun, map, player, HUD |
 | `player.tscn` | Player: capsule, head, FPS + TPS cameras, gun pivot |
 | `scripts/player.gd` | Movement + FPS/TPS camera rig + shared aim point |
+| `scripts/character.gd` | Brick & Mags models: procedural primitives, limb-pivot animation (idle/run/aim/flop), hit flash |
+| `concept-art/` | Ben's concept sheets: Brick/Mags turnarounds, roster, arena poster, environment study |
 | `scripts/weapon.gd` | Hitscan rifle: fire, tracer, reload, hit marker |
 | `scripts/touch_controls.gd` | Touch layer: virtual stick, drag-look, action buttons |
 | `scripts/touch_button.gd` | Button that answers real screen touches (mouse emulation is off) |
@@ -426,6 +444,33 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
   bytes, sha256
   `372f1aa0b7d110f046bbede398a4a7c057d28b1b3c1830152e132f951da6c53d`.
 
+### v0.5 character-model verification
+
+- All 18 scripts pass `--check-only`: 0 errors. Headless editor
+  import clean. Headless run 300 frames: 0 script errors. Xvfb
+  run 300 frames: 0 script errors (audio-device noise only).
+- Extended smoke test PASS (40 checks), including the new model
+  checks: local player model is Brick, Brick holds a rifle, bots
+  wear Mags/Brick models in a mix — plus all v0.4/v0.4.1 checks
+  (bots roam/fight/die/respawn, shooting via the fire action,
+  doorway pathing, pit respawn, lobby hosting initiation, input
+  bindings).
+- **Multiplayer regression: two headless clients against the
+  deployed relay PASS both sides** — roster 2, movement sync,
+  host-authoritative damage, 5 bots both sides (same
+  egress-forwarder caveat as v0.3/v0.4; relay and netcode are the
+  real deployed ones).
+- Xvfb screenshots captured Brick (player, TPS aim pose) and
+  Mags/Brick bots in the arena: helmet/glasses/tie/vest/backpack
+  and apron/goggles/mech arm all read at gameplay distance.
+- APK v0.5 verified: `apksigner verify` passes (v1/v2/v3, 1
+  signer, same key as v0.2–v0.4.1); `aapt dump badging` shows
+  versionCode 6, versionName 0.5, INTERNET permission, native-code
+  arm64-v8a + armeabi-v7a, no split attributes; `zipalign -c`
+  clean; relay sources and concept art excluded from the APK.
+  APK is 45,601,568 bytes, sha256
+  `c6273519c6f7b11cb8294d4ffe5c43efa0d40e18ac48734ea48d277065fbb28f`.
+
 ## Honest gaps
 
 - **v0.4 ran on Ben's Pixel 8a** — and exposed the input bugs
@@ -456,9 +501,15 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
   play, and they path on the waypoint graph rather than true
   navmesh. They can still wedge briefly on cover before the
   stuck-recovery reroutes them.
-- No roster characters, abilities, second map, or CTF/dog-tag modes yet.
-  Their design numbers are recorded above so they are ready when
-  those pieces get built.
+- Brick and Mags are modeled; Vex, Brenda, and Barnaby are not
+  yet, and there is no character select (everyone is Brick, bots
+  mix Mags/Brick). No abilities, second map, or CTF/dog-tag
+  modes yet. Their design numbers are recorded above so they
+  are ready when those pieces get built.
+- Character animation is procedural limb-pivot posing, not
+  skeletal/mocap: run/idle/aim/flop read clearly, but there are
+  no reload or hit-react animations beyond the white flash, and
+  Mags' mech arm does not articulate its fingers.
 - The TPS camera pulls in when a wall is behind you, but there is no
   full collision-aware boom yet — in tight corners the camera can
   still clip a roof edge.
