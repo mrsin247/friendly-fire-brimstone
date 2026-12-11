@@ -120,9 +120,10 @@ func _input(event: InputEvent) -> void:
 			"dn" if jb.pressed else "up"]
 	elif event is InputEventJoypadMotion:
 		var jm := event as InputEventJoypadMotion
-		# Trigger axes always report (that's the R2 diagnostic);
-		# sticks only when well off center, to cut drift noise.
-		if jm.axis >= 4 or absf(jm.axis_value) > 0.5:
+		# Any axis travelling counts (v0.6.1: Ben's triggers may
+		# live on an axis we never guessed); small values are
+		# stick drift noise.
+		if absf(jm.axis_value) > 0.32:
 			_last_input_kind = "gamepad"
 			_last_pad_device = jm.device
 			_last_pad_event = "axis %d = %.2f" % [jm.axis, jm.axis_value]

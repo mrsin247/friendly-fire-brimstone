@@ -17,7 +17,10 @@ extends SceneTree
 ## damage, melee front/back, grenade hold-arc-release + explosion,
 ## pickups, touch FIRE slide-off release, sprint speed, remap
 ## capture + swap + save/load round-trip + reset, stick
-## calibration math on synthetic samples.
+## calibration math on synthetic samples. v0.6.1 adds: capture
+## candidate from unusual axis 2 / button 17 on synthetic pad
+## data, live input table formatting, axis-2-bound SHOOT fires
+## + unlatches, shoulder fallback layout + reset.
 ## Prints [smoke] PASS/FAIL, quits 0/1.
 
 var _frame := 0
@@ -635,6 +638,93 @@ func _process(_delta: float) -> bool:
 				"gameplay input restored after controls close")
 			_check(not Input.is_action_pressed("fire"),
 				"no latched fire after controls close")
+		2320:
+			# v0.6.1 widened net: capture candidate from an
+			# unusual axis (2, normally R-stick X) and an unusual
+			# button (17, paddle), on synthetic pad data.
+			var pc_script2 := load("res://scripts/pad_config.gd")
+			var base := {"axes": {"0:2": 0.0, "0:5": 0.0},
+				"buttons": {"0:17": false, "0:0": true}}
+			var cand_axis: Dictionary = pc_script2.capture_candidate(
+				base, {"axes": {"0:2": 0.9, "0:5": 0.0},
+					"buttons": {"0:17": false, "0:0": true}})
+			_check(String(cand_axis.get("kind", "")) == "axis"
+					and int((cand_axis.get("axes", [0]) as Array)[0]) == 2,
+				"capture catches pull on unusual axis 2")
+			var cand_btn: Dictionary = pc_script2.capture_candidate(
+				base, {"axes": {"0:2": 0.0, "0:5": 0.0},
+					"buttons": {"0:17": true, "0:0": true}})
+			_check(String(cand_btn.get("kind", "")) == "button"
+					and int(cand_btn.get("index", -1)) == 17,
+				"capture catches press on unusual button 17")
+			var cand_none: Dictionary = pc_script2.capture_candidate(
+				base, {"axes": {"0:2": 0.05, "0:5": 0.0},
+					"buttons": {"0:17": false, "0:0": true}})
+			_check(cand_none.is_empty(),
+				"capture ignores baseline-held button + drift")
+			# Live table data: formatted lines carry axis values
+			# and held buttons from a synthetic snapshot.
+			var lines: Array = pc_script2.format_live_lines(
+				{3: {"name": "Test Pad",
+					"axes": {2: 0.9, 5: -1.0},
+					"buttons": {17: true}}})
+			var joined := "\n".join(lines)
+			_check(joined.contains("axis 2 = +0.90")
+					and joined.contains("axis 5 = -1.00")
+					and joined.contains("buttons held: 17"),
+				"live input table data updates from snapshot")
+		2330:
+			# Unusual button binds through the real capture path.
+			var controls2: Node = _scene.get_node("ControlsScreen")
+			var pc3: Node = _scene.get_node("PadConfig")
+			controls2.call("open")
+			controls2.call("_start_capture", "melee")
+			var jb17 := InputEventJoypadButton.new()
+			jb17.device = 4
+			jb17.button_index = 17
+			jb17.pressed = true
+			controls2.call("_input", jb17)
+			var b3: Dictionary = pc3.get("bindings")
+			_check(int(b3["melee"].get("index", -1)) == 17,
+				"capture bound melee to unusual button 17")
+			controls2.call("close")
+			pc3.call("reset_bindings")
+		2340:
+			# Unusual axis bound to SHOOT actually fires + unlatches.
+			var pc4: Node = _scene.get_node("PadConfig")
+			pc4.call("rebind", "shoot", {"kind": "axis", "axes": [2]})
+			pc4.call("_axis_feed", 0, 2, 0.0, 0.016) # learn rest
+			pc4.call("_axis_feed", 0, 2, 1.0, 0.016) # pull
+			pc4.call("_update_axis_actions", [0])
+			Input.flush_buffered_events()
+			_check(bool(pc4.call("is_axis_pressed", "shoot")),
+				"axis 2 pull presses SHOOT")
+			_check(Input.is_action_pressed("fire"),
+				"axis 2 pull fires the fire action")
+			pc4.call("_axis_feed", 0, 2, 0.0, 0.016) # release
+			pc4.call("_update_axis_actions", [0])
+			Input.flush_buffered_events()
+			_check(not bool(pc4.call("is_axis_pressed", "shoot"))
+					and not Input.is_action_pressed("fire"),
+				"axis 2 release unlatches fire")
+			# Shoulder fallback layout + reset.
+			pc4.call("apply_shoulder_layout")
+			var b4: Dictionary = pc4.get("bindings")
+			_check(int(b4["shoot"].get("index", -1)) == 10
+					and int(b4["ads"].get("index", -1)) == 9
+					and int(b4["grenade"].get("index", -1)) == 11
+					and int(b4["interact"].get("index", -1)) == 12,
+				"shoulder layout: shoot R1, ads L1, grenade/interact d-pad")
+			var fire_on_r1 := false
+			for ev in InputMap.action_get_events("fire"):
+				if ev is InputEventJoypadButton \
+						and (ev as InputEventJoypadButton).button_index == 10:
+					fire_on_r1 = true
+			_check(fire_on_r1, "shoulder layout puts fire on R1 in InputMap")
+			pc4.call("reset_bindings")
+			var b5: Dictionary = pc4.get("bindings")
+			_check(String(b5["shoot"].get("kind", "")) == "axis",
+				"reset after shoulder layout restores trigger SHOOT")
 	if _frame >= 2450 and not _done:
 		_done = true
 		if _failures.is_empty():

@@ -1,15 +1,25 @@
 extends CanvasLayer
-## Friendly Fire & Brimstone — CONTROLS screen (v0.6).
+## Friendly Fire & Brimstone — CONTROLS screen (v0.6, widened
+## in v0.6.1).
 ##
 ## Gamepad setup in one place, reachable from the HUD button and
 ## the lobby:
 ##  * Detects the connected pad (name/id) and draws a standard-
 ##    schema diagram with every control labeled by its current
-##    action, live stick dots, and live trigger bars — so Ben
-##    can pull R2 and SEE what his pad reports.
+##    action, live stick dots, and live trigger bars.
+##  * LIVE INPUT table: every axis (0..11) with live value and
+##    bar, every button (0..20) lit while held, for every
+##    connected pad. Ben's R2/L2 registered on neither default
+##    spelling in v0.6 though the pad works everywhere else —
+##    this table shows whatever his pad actually speaks.
+##  * FIND MY TRIGGERS: guided "pull R2 now / pull L2 now"
+##    capture that binds SHOOT/ADS to whatever axis or button
+##    actually moves, on any device.
 ##  * Remap: pick an action, press any button or pull any
-##    trigger. Conflicts swap. RESET DEFAULTS restores Ben's
-##    layout. Bindings persist via PadConfig (user://).
+##    trigger (any axis, any pad). Conflicts swap. RESET
+##    DEFAULTS restores Ben's layout; SHOULDER LAYOUT is the
+##    one-tap fallback if triggers never reach the game.
+##    Bindings persist via PadConfig (user://).
 ##  * Stick calibration: rest capture, then full circles, with
 ##    live dots; center/deadzone/scale saved via PadConfig.
 ## Usable by touch tap, mouse, and gamepad (d-pad/stick move,
@@ -37,6 +47,7 @@ var _title_label: Label = null
 var _pad_label: Label = null
 var _status_label: Label = null
 var _diagram: PadDiagram = null
+var _live_table: LiveTable = null
 var _rows_box: VBoxContainer = null
 var _row_buttons: Dictionary = {} # action_id -> Button
 var _bottom_box: HBoxContainer = null
@@ -55,7 +66,8 @@ var _stick_nav_cooldown: float = 0.0
 
 var _capturing: String = "" # action id being rebound
 var _capture_time: float = 0.0
-var _capture_baseline: Dictionary = {} # axis -> value at start
+var _capture_baseline: Dictionary = {} # flattened live snapshot
+var _find_stage: int = 0 # 0 off, 1 finding SHOOT, 2 finding ADS
 
 enum Calib { OFF, INTRO, REST, CIRCLES }
 var _calib_state: int = Calib.OFF
@@ -136,6 +148,15 @@ func _build() -> void:
 	_diagram.screen = self
 	middle.add_child(_diagram)
 
+	# Live input table swaps in over the diagram side.
+	_live_table = LiveTable.new()
+	_live_table.visible = false
+	_live_table.custom_minimum_size = Vector2(600, 420)
+	_live_table.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_live_table.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_live_table.screen = self
+	middle.add_child(_live_table)
+
 	_rows_box = VBoxContainer.new()
 	_rows_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_rows_box.add_theme_constant_override("separation", 3)
@@ -186,25 +207,40 @@ func _build() -> void:
 
 	_bottom_box = HBoxContainer.new()
 	_bottom_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_bottom_box.add_theme_constant_override("separation", 10)
+	_bottom_box.add_theme_constant_override("separation", 8)
 	root.add_child(_bottom_box)
-	var calib_b := _button("CALIBRATE STICKS", 22)
+	var find_b := _button("FIND MY TRIGGERS", 20)
+	find_b.pressed.connect(_find_triggers_start)
+	_bottom_box.add_child(find_b)
+	var live_b := _button("LIVE INPUT", 20)
+	live_b.pressed.connect(_toggle_live_table)
+	_bottom_box.add_child(live_b)
+	var shoulder_b := _button("SHOULDER LAYOUT", 20)
+	shoulder_b.pressed.connect(func() -> void:
+		if _pad_config != null:
+			_pad_config.call("apply_shoulder_layout")
+		_refresh_rows()
+		_set_status("Shoulder layout on: SHOOT = R1/RB, ADS = L1/LB hold, "
+			+ "GRENADE = D-pad Up, INTERACT = D-pad Down. "
+			+ "RESET DEFAULTS undoes it."))
+	_bottom_box.add_child(shoulder_b)
+	var calib_b := _button("CALIBRATE STICKS", 20)
 	calib_b.pressed.connect(_calib_enter)
 	_bottom_box.add_child(calib_b)
-	var reset_b := _button("RESET DEFAULTS", 22)
+	var reset_b := _button("RESET DEFAULTS", 20)
 	reset_b.pressed.connect(func() -> void:
 		if _pad_config != null:
 			_pad_config.call("reset_bindings")
 		_refresh_rows()
 		_set_status("Defaults restored — Ben's layout is back."))
 	_bottom_box.add_child(reset_b)
-	var reset_cal_b := _button("RESET CALIBRATION", 22)
+	var reset_cal_b := _button("RESET CALIB", 20)
 	reset_cal_b.pressed.connect(func() -> void:
 		if _pad_config != null:
 			_pad_config.call("reset_calibration")
 		_set_status("Stick calibration reset."))
 	_bottom_box.add_child(reset_cal_b)
-	var close_b := _button("CLOSE", 22)
+	var close_b := _button("CLOSE", 20)
 	close_b.pressed.connect(close)
 	_bottom_box.add_child(close_b)
 	for b in _bottom_box.get_children():
@@ -244,15 +280,19 @@ func open() -> void:
 	_refresh_pad_label()
 	_rebuild_nav()
 	_set_status("Tap an action, then press a button or pull a trigger "
-		+ "to bind it. D-pad + Cross/A select, Circle/B back.")
+		+ "to bind it. Triggers not registering? FIND MY TRIGGERS, "
+		+ "or LIVE INPUT to see everything your pad sends.")
 
 
 func close() -> void:
 	if not is_open:
 		return
+	_find_stage = 0
 	_cancel_capture()
 	if _calib_state != Calib.OFF:
 		_calib_exit()
+	_live_table.visible = false
+	_diagram.visible = true
 	is_open = false
 	visible = false
 	if _pad_config != null:
@@ -309,25 +349,51 @@ func _refresh_rows() -> void:
 
 # ---------------------------------------------------------------- capture
 
-func _start_capture(action_id: String) -> void:
+## Start capture for an action. Baseline is a flattened live
+## snapshot of EVERY axis/button on EVERY pad, so a pull or
+## press anywhere — any axis number, any device — can bind.
+func _start_capture(action_id: String, prompt: String = "") -> void:
 	if _calib_state != Calib.OFF:
 		return
 	_capturing = action_id
 	_capture_time = CAPTURE_TIMEOUT
-	_capture_baseline.clear()
-	var pads := Input.get_connected_joypads()
-	if not pads.is_empty():
-		for axis in range(4, 10):
-			_capture_baseline[axis] = Input.get_joy_axis(pads[0], axis)
+	_capture_baseline = {}
+	if _pad_config != null:
+		_capture_baseline = PadConfigScript.flatten_snapshot(
+			_pad_config.call("live_snapshot"))
 	var display: String = PadConfigScript.ACTIONS[action_id][1]
-	_capture_label.text = "Press a button or pull a trigger for %s\n\n" \
-		% display \
+	if prompt == "":
+		prompt = "Press a button or pull a trigger for %s" % display
+	_capture_label.text = prompt + "\n\n" \
 		+ "(tap screen or Esc to cancel — Circle/B will bind, not cancel)"
 	_capture_overlay.visible = true
 
 
+## Guided trigger hunt: pull R2 binds SHOOT, pull L2 binds ADS,
+## to whatever axis/button/device actually moves.
+func _find_triggers_start() -> void:
+	if _calib_state != Calib.OFF or _capturing != "":
+		return
+	_find_stage = 1
+	_start_capture("shoot",
+		"FIND MY TRIGGERS\n\nPull R2 / RT (right trigger) all the way now")
+
+
+func _toggle_live_table() -> void:
+	if _calib_state != Calib.OFF:
+		return
+	var show_live := not _live_table.visible
+	_live_table.visible = show_live
+	_diagram.visible = not show_live
+	_set_status("LIVE INPUT: every axis and button your pad reports. "
+		+ "Pull R2 — whatever moves is what your pad calls it."
+		if show_live else
+		"Tap an action, then press a button or pull a trigger to bind it.")
+
+
 func _cancel_capture() -> void:
 	_capturing = ""
+	_find_stage = 0
 	_capture_overlay.visible = false
 
 
@@ -342,11 +408,26 @@ func _on_capture_overlay_input(event: InputEvent) -> void:
 
 func _finish_capture(control: Dictionary) -> void:
 	var action_id := _capturing
+	var stage := _find_stage
 	_cancel_capture()
 	var swapped: String = _pad_config.call("rebind", action_id, control)
 	_refresh_rows()
 	var display: String = PadConfigScript.ACTIONS[action_id][1]
 	var binding: String = _pad_config.call("binding_label", action_id)
+	if stage == 1:
+		# SHOOT found; hunt ADS next with a fresh baseline.
+		_find_stage = 2
+		_set_status("SHOOT bound to %s. Now the left trigger." % binding)
+		_start_capture("ads",
+			"FIND MY TRIGGERS\n\nPull L2 / LT (left trigger) all the way now")
+		return
+	if stage == 2:
+		var shoot_binding: String = _pad_config.call(
+			"binding_label", "shoot")
+		_set_status("Triggers found: SHOOT = %s, ADS = %s. "
+			% [shoot_binding, binding]
+			+ "Close this screen and pull R2 — it should fire.")
+		return
 	if swapped != "":
 		var other: String = PadConfigScript.ACTIONS[swapped][1]
 		_set_status("%s is now %s. %s took the old binding (swap)."
@@ -360,6 +441,7 @@ func _finish_capture(control: Dictionary) -> void:
 func _calib_enter() -> void:
 	_calib_state = Calib.INTRO
 	_diagram.visible = false
+	_live_table.visible = false
 	_calib_panel.visible = true
 	_calib_start.visible = true
 	_calib_done.visible = false
@@ -487,6 +569,8 @@ func _process(delta: float) -> void:
 	_refresh_pad_label()
 	if _diagram.visible:
 		_diagram.queue_redraw() # live stick dots + trigger bars
+	if _live_table.visible:
+		_live_table.queue_redraw() # every axis/button, live
 	if _calib_panel.visible:
 		_calib_dots.queue_redraw()
 	# Left-stick nav (edge-triggered with cooldown).
@@ -500,23 +584,27 @@ func _process(delta: float) -> void:
 		elif raw.y > 0.6:
 			_nav_move(1)
 			_stick_nav_cooldown = 0.28
-	# Capture: poll trigger axes (motion events can be sparse)
-	# and count down to cancel.
+	# Capture: poll EVERY axis/button on EVERY pad against the
+	# baseline (motion events can be sparse, and Ben's triggers
+	# may live on an axis/device we never guessed), count down.
 	if _capturing != "":
 		_capture_time -= delta
 		if _capture_time <= 0.0:
+			var was_finding := _find_stage != 0
 			_cancel_capture()
-			_set_status("Rebind timed out — nothing changed.")
-		else:
-			var pads := Input.get_connected_joypads()
-			if not pads.is_empty():
-				for axis in range(4, 10):
-					var value := Input.get_joy_axis(pads[0], axis)
-					var base := float(_capture_baseline.get(axis, 0.0))
-					if absf(value - base) > 0.5:
-						_finish_capture(
-							{"kind": "axis", "axes": [axis]})
-						break
+			_set_status("Nothing moved that the game can hear. "
+				+ "Open LIVE INPUT and pull R2 — if nothing moves "
+				+ "there either, SHOULDER LAYOUT puts SHOOT on R1."
+				if was_finding else
+				"Rebind timed out — nothing changed.")
+		elif _pad_config != null:
+			var current: Dictionary = PadConfigScript.flatten_snapshot(
+				_pad_config.call("live_snapshot"))
+			var candidate: Dictionary = \
+				PadConfigScript.capture_candidate(
+					_capture_baseline, current)
+			if not candidate.is_empty():
+				_finish_capture(candidate)
 	# Calibration sampling.
 	if _calib_state == Calib.REST:
 		_rest_left.append(_pad_config.call("raw_stick", "left"))
@@ -716,3 +804,111 @@ class CalibDots:
 		draw_string(ThemeDB.fallback_font,
 			rect.position + Vector2(8, rect.size.y + 26), title,
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.85, 0.88, 0.95))
+
+
+class LiveTable:
+	extends Control
+	## Full live input table: every axis (0..11) with value +
+	## center-zero bar, every button (0..20) lit while held, for
+	## every connected pad. If Ben pulls R2 and anything anywhere
+	## moves, it moves here — axis number, device, and all.
+
+	var screen: Node = null
+
+	func _font() -> Font:
+		return ThemeDB.fallback_font
+
+	func _text(pos: Vector2, text: String, size: int, color: Color) -> void:
+		draw_string(_font(), pos, text, HORIZONTAL_ALIGNMENT_LEFT,
+			-1, size, color)
+
+	func _draw() -> void:
+		var pc: Node = null
+		if screen != null:
+			pc = screen.get("_pad_config")
+		if pc == null:
+			return
+		var snap: Dictionary = pc.call("live_snapshot")
+		if snap.is_empty():
+			_text(Vector2(10, 40),
+				"No gamepad detected — connect one and pull R2.",
+				22, Color(0.92, 0.94, 1.0))
+			return
+		var devices: Array = snap.keys()
+		devices.sort()
+		var shown: int = mini(devices.size(), 2)
+		var block_h := size.y / float(shown)
+		for i in shown:
+			_draw_pad(int(devices[i]), snap[devices[i]],
+				Rect2(0, block_h * i, size.x, block_h), pc)
+		if devices.size() > shown:
+			_text(Vector2(10, size.y - 6),
+				"(+%d more pads not shown)" % (devices.size() - shown),
+				15, Color(0.75, 0.80, 0.90))
+
+	func _draw_pad(device: int, entry: Dictionary, rect: Rect2,
+			pc: Node) -> void:
+		var ink := Color(0.45, 0.85, 0.75)
+		var dim := Color(0.65, 0.70, 0.82)
+		var hot := Color(1.0, 0.55, 0.25)
+		var y := rect.position.y
+		_text(Vector2(rect.position.x + 4, y + 22),
+			"pad #%d  %s" % [device, String(entry["name"])],
+			20, Color(0.75, 0.95, 0.85))
+		# Axes: 3 columns x 4 rows (0-3 / 4-7 / 8-11 down each
+		# column), value + center-zero bar, hot when travelling.
+		var axes_top := y + 32.0
+		var row_h := (rect.size.y - 32.0 - 76.0) / 4.0
+		var col_w := rect.size.x / 3.0
+		var bindings: Dictionary = pc.get("bindings")
+		for axis in range(PadConfigScript.MAX_AXIS + 1):
+			var col := axis / 4
+			var row := axis % 4
+			var cell := Vector2(rect.position.x + col * col_w,
+				axes_top + row * row_h)
+			var value := float(entry.get("axes", {}).get(axis, 0.0))
+			var rest := float(pc.call("axis_rest", device, axis))
+			var travel := absf(value) if rest > 900.0 \
+				else absf(value - rest)
+			var is_hot := travel > PadConfigScript.PRESS_TRAVEL
+			var tag := ""
+			for action_id in bindings:
+				var b: Dictionary = bindings[action_id]
+				if String(b.get("kind", "")) == "axis" \
+						and (b.get("axes", []) as Array).has(axis):
+					tag = " " + String(
+						PadConfigScript.ACTIONS[action_id][1])
+					break
+			_text(cell + Vector2(6, 17),
+				"ax %-2d %+.2f%s" % [axis, value, tag], 16,
+				hot if is_hot else Color(0.92, 0.94, 1.0))
+			# Center-zero bar directly under the text.
+			var bar := Rect2(cell + Vector2(6, 24.0),
+				Vector2(col_w - 18.0, 6.0))
+			draw_rect(bar, Color(0.16, 0.18, 0.28))
+			var mid := bar.position.x + bar.size.x * 0.5
+			var tip := mid + clampf(value, -1.0, 1.0) * bar.size.x * 0.5
+			draw_rect(Rect2(minf(mid, tip), bar.position.y,
+				absf(tip - mid), bar.size.y),
+				hot if is_hot else ink)
+			draw_line(Vector2(mid, bar.position.y - 2),
+				Vector2(mid, bar.position.y + bar.size.y + 2),
+				dim, 1.5)
+		# Buttons: chips 0..20 in two rows, lit while held.
+		var btn_top := axes_top + row_h * 4.0 + 6.0
+		var chip_w := rect.size.x / 11.0
+		for button in range(PadConfigScript.MAX_BUTTON + 1):
+			var col := button % 11
+			var row := button / 11
+			var chip := Rect2(rect.position.x + col * chip_w + 2,
+				btn_top + row * 34.0, chip_w - 4.0, 30.0)
+			var held := bool(entry.get("buttons", {}).get(button, false))
+			draw_rect(chip, Color(1.0, 0.45, 0.30) if held
+				else Color(0.16, 0.18, 0.28))
+			draw_rect(chip, ink, false, 1.5)
+			var label := str(button)
+			var w := _font().get_string_size(label,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+			_text(chip.get_center() + Vector2(-w * 0.5, 6), label, 16,
+				Color(0.05, 0.05, 0.10) if held
+				else Color(0.85, 0.88, 0.95))

@@ -1,11 +1,27 @@
-# FRIENDLY FIRE & BRIMSTONE — v0.6 (trigger fix, ADS, weapons, controller setup)
+# FRIENDLY FIRE & BRIMSTONE — v0.6.1 (trigger net widened, live input table)
 
 A switchable first-person / third-person comedy shooter in Godot 4.3+
 (tested on 4.3; Ben's Godot is 4.7), built from Ben and Gem's
 "Game Design Pitch" thread: bureaucratic mercenaries fighting turf wars
 over petty zoning disputes, in a comic-book world that knows it's failing.
 
-**v0.6 is the controls-and-guns build.** Ben played v0.5 on a
+**v0.6.1 widens the trigger net.** Ben played v0.6 and R2 shoot /
+L2 ADS STILL didn't register, though his pad verifies in a
+gamepad checker and works everywhere else on his phone — his
+triggers speak a spelling the defaults (RT axis 5/7, LT 4/6)
+don't hear. v0.6.1 polls **every axis (0–11) and button (0–20)
+on every connected pad, every frame**, learns rest for all of
+them, and remap capture catches a pull/press on any of them.
+The CONTROLS screen gains a **LIVE INPUT table** (every axis
+value + bar, every button lit while held, per pad), a guided
+**FIND MY TRIGGERS** flow (pull R2 binds SHOOT, pull L2 binds
+ADS, to whatever actually moves), and a one-tap **SHOULDER
+LAYOUT** fallback (SHOOT on R1, ADS on L1 hold, grenade/interact
+on d-pad up/down) if triggers never reach the game at all.
+Press/release travel thresholds dropped to 0.32/0.16 for
+short-travel triggers; hysteresis and always-unlatch kept.
+
+**v0.6 was the controls-and-guns build.** Ben played v0.5 on a
 gamepad, loved the models, and called the problems: R2 (RT)
 didn't shoot at all on his pad, R3 shot when it should be melee,
 and his buddy's fire latched on "more like a toggle than a
@@ -146,24 +162,34 @@ detects the connected pad (name/id) and draws a standard-schema
 diagram with every control labeled by its current action, live
 stick dots, and live trigger bars. Tap an action, then press any
 button or pull any trigger to bind it (conflicts swap; the screen
-says what swapped). **RESET DEFAULTS** restores Ben's layout.
-**CALIBRATE STICKS** runs the guided flow: tap START, leave the
-sticks alone (center capture), rotate both sticks in full circles
-(range capture), tap DONE — center offset, deadzone, and scale are
-computed, saved, and applied to move/look. Usable by touch, mouse,
-and gamepad (d-pad/stick navigate, Cross/A select, Circle/B back).
-While it is open, gameplay input is locked and trigger synthesis
-is suspended, so capture pulls can't shoot the gun.
+says what swapped). **FIND MY TRIGGERS** walks it for you: pull
+R2 to bind SHOOT, pull L2 to bind ADS, to whatever axis/button/
+device actually moves. **LIVE INPUT** swaps the diagram for a
+full table — every axis 0–11 with live value and bar, every
+button 0–20 lit while held, for every connected pad — so pulling
+R2 shows exactly what the pad calls it. **SHOULDER LAYOUT** is
+the fallback if triggers never arrive: SHOOT on R1/RB, ADS on
+L1/LB hold, grenade/interact on d-pad up/down. **RESET DEFAULTS**
+restores Ben's layout. **CALIBRATE STICKS** runs the guided flow:
+tap START, leave the sticks alone (center capture), rotate both
+sticks in full circles (range capture), tap DONE — center offset,
+deadzone, and scale are computed, saved, and applied to move/look.
+Usable by touch, mouse, and gamepad (d-pad/stick navigate,
+Cross/A select, Circle/B back). While it is open, gameplay input
+is locked and trigger synthesis is suspended, so capture pulls
+can't shoot the gun.
 
-**Trigger handling (the v0.6 fix):** RT/LT are not InputMap axis
-bindings anymore. `pad_config.gd` polls the raw axes with per-pad
-calibration: the rest value is learned per device+axis (pads rest
-at 0, -1, or inverted +1), press/release thresholds sit relative
-to rest with hysteresis, and release always unlatches. Defaults
-listen on both axis spellings pads use (RT 5 or 7, LT 4 or 6)
-until remapped. The HUD readout (top-left) shows the last pad
-event — `axis 5 = 0.83` or `btn 8 dn` — plus live RT/LT/FIRE
-state, so pulling R2 reads back exactly what the pad sends.
+**Trigger handling (v0.6, net widened in v0.6.1):** RT/LT are not
+InputMap axis bindings. `pad_config.gd` polls **every axis
+(0–11) on every connected pad** with per-pad calibration: the
+rest value is learned per device+axis (pads rest at 0, -1, or
+inverted +1), press at 0.32 travel / release at 0.16 with
+hysteresis, and release always unlatches. Defaults listen on
+both common spellings (RT 5 or 7, LT 4 or 6); FIND MY TRIGGERS
+or a manual remap binds the exact axis/button Ben's pad sends.
+The HUD readout (top-left) shows the last pad event — `axis 5 =
+0.83` or `btn 8 dn` — plus live RT/LT/FIRE state, so pulling R2
+reads back exactly what the pad sends.
 
 **Keyboard / mouse**
 - **WASD** move, **SHIFT** sprint, **C** toggle crouch (or hold **CTRL**),
@@ -397,8 +423,8 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `scripts/character.gd` | Brick & Mags models: procedural primitives, limb-pivot animation (idle/run/aim/flop), hit flash |
 | `concept-art/` | Ben's concept sheets: Brick/Mags turnarounds, roster, arena poster, environment study |
 | `scripts/weapon.gd` | Arsenal: AR/handgun/MG viewmodels, fire, tracers, reload, grenade count |
-| `scripts/pad_config.gd` | Gamepad bindings (any action → any button/trigger), trigger calibration, stick calibration, persistence |
-| `scripts/controls_screen.gd` | CONTROLS screen: pad diagram, remap capture, guided calibration |
+| `scripts/pad_config.gd` | Gamepad bindings (any action → any button/axis), all-axes/all-pads polling, trigger + stick calibration, live snapshot, persistence |
+| `scripts/controls_screen.gd` | CONTROLS screen: pad diagram, live input table, FIND MY TRIGGERS, remap capture, guided calibration |
 | `scripts/grenade.gd` | Thrown grenade: ballistics, bounce, fuse-after-bounce, KA-BOOM |
 | `scripts/pickup.gd` / `scripts/pickups.gd` | Arena pickups: MG + grenade refills, respawn, MP sync via Net |
 | `scripts/touch_controls.gd` | Touch layer: virtual stick, drag-look, action buttons |
@@ -421,7 +447,7 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `shaders/outline.gdshader` | Inverted-hull outline shader |
 | `export_presets.cfg` | Android export preset (APK, package `com.timberpocket.friendlyfire`) |
 | `friendly-fire-release.keystore` | **Release signing key — never lose this, never share it.** Same key signs every version so updates install over the old one. Passwords in `keystore.properties` (mode 600). Note: this JDK's keytool stores the key under the *store* password, so both passwords in the file are the same value. |
-| `Friendly-Fire-Brimstone-v0.6.apk` | Signed v0.6 APK (also on GitHub release v0.6) |
+| `Friendly-Fire-Brimstone-v0.6.1.apk` | Signed v0.6.1 APK (also on GitHub release v0.6.1) |
 
 ## Verification (this machine, Godot 4.3 headless + Xvfb)
 
@@ -607,17 +633,50 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
   45,680,157 bytes, sha256
   `ff8b399c6266b8a438372b9ace3e471f793945d36c7ff12781aae45d160f4aae`.
 
+### v0.6.1 trigger-net verification
+
+- All 23 scripts pass `--check-only`: 0 errors. Headless editor
+  import clean. Headless run 300 frames, 0 script errors. Xvfb
+  run, 300 frames, 0 script errors (ALSA noise only).
+- Extended smoke test PASS (95 checks), including the new
+  v0.6.1 checks: capture candidate catches a pull on unusual
+  axis 2 and a press on unusual button 17 from synthetic pad
+  data (and ignores a baseline-held button + drift); live input
+  table lines carry axis values and held buttons from a
+  synthetic snapshot; button 17 binds through the real capture
+  path; SHOOT bound to axis 2 fires the fire action on pull and
+  unlatches on release; SHOULDER LAYOUT puts shoot/ads/grenade/
+  interact on R1/L1/d-pad-up/d-pad-down in bindings and InputMap;
+  reset restores trigger SHOOT — plus all prior checks.
+- Xvfb screenshots verified the CONTROLS diagram and LIVE INPUT
+  table (stub pad snapshot: axes 0–11 values/bars/hot highlight,
+  buttons 0–20 chips lit) at 1280x720, seven bottom buttons fit.
+- **Multiplayer regression: two headless clients against the
+  deployed relay PASS both sides** — roster 2, movement sync
+  both ways (12.4m / 23.3m), host-authoritative damage 100 → 76,
+  5 bots both sides (same egress-forwarder caveat as v0.6; relay
+  and netcode are the real deployed ones).
+- APK v0.6.1 verified: `apksigner verify` passes (v1/v2/v3, 1
+  signer, same key as v0.2–v0.6); `aapt dump badging` shows
+  versionCode 8, versionName 0.6.1, INTERNET permission,
+  native-code arm64-v8a + armeabi-v7a, no split attributes;
+  `zipalign -c` clean; relay sources and concept art excluded.
+  APK is 45,688,349 bytes, sha256
+  `2a9a63d3cc29a8e907a651066fe84aa008a36cb3b4e3770952ec2546be7e9537`.
+
 ## Honest gaps
 
-- **v0.5 ran on Ben's phone with his gamepad** — models praised,
-  but R2 didn't shoot, R3 shot instead of melee, and his buddy's
-  fire latched. v0.6's trigger calibration, Ben's exact layout,
-  remap screen, and HUD pad readout are built to close that out,
-  but **none of it has run on his actual pad yet**: if R2 still
-  doesn't fire, the readout line (`axis N = value`, RT ON/off) and
-  the CONTROLS diagram's live trigger bars will show what his pad
-  really sends, and he can bind SHOOT to whatever it reports.
-  ADS feel, weapon balance, grenade arc, and calibration flow are
+- **Ben's pad triggers vs the game**: v0.5 R2 didn't shoot; v0.6
+  (trigger calibration, Ben's layout, remap screen) still didn't
+  register R2/L2 on his pad, though the pad verifies in a
+  gamepad checker and works everywhere else on his phone.
+  v0.6.1 polls every axis/button on every pad and adds FIND MY
+  TRIGGERS + the LIVE INPUT table + SHOULDER LAYOUT fallback,
+  but **it has not run on his actual pad yet** — if his triggers
+  reach Godot in any form, FIND MY TRIGGERS binds them; if the
+  LIVE INPUT table shows nothing moving on a pull, the triggers
+  never reach the game and SHOULDER LAYOUT is the answer. ADS
+  feel, weapon balance, grenade arc, and calibration flow are
   likewise his verdict to give.
 - Remap capture binds Circle/B like any other button (it does not
   cancel capture — tap the screen, Esc, or wait out the 10s timer
