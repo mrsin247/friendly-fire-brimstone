@@ -9,7 +9,10 @@ extends SceneTree
 ## tip-over target, player entering a house through a doorway,
 ## bot pathing through doorways into a house interior, falling
 ## into a pit (death + respawn), and lobby connect-failure error
-## surfacing. Prints [smoke] PASS/FAIL, quits 0/1.
+## surfacing. v0.4.1 adds: InputMap joypad-device audit, simulated
+## screen touches on the FIRE and HOST ROOM buttons, and gamepad
+## A-activate / B-close in the lobby on a non-zero device id.
+## Prints [smoke] PASS/FAIL, quits 0/1.
 
 var _frame := 0
 var _scene: Node = null
@@ -23,6 +26,7 @@ var _yaw_before: float = 0.0
 var _bot_start: Dictionary = {}
 var _last_status: String = ""
 var _last_status_error: bool = false
+var _status_history: Array[String] = []
 var _heal_player: bool = true
 
 
@@ -40,6 +44,32 @@ func _initialize() -> void:
 	_scene = packed.instantiate()
 	root.add_child(_scene)
 	print("[smoke] scene loaded")
+
+
+func _find_button(node: Node, text: String) -> Button:
+	if node is Button and (node as Button).text == text:
+		return node as Button
+	for child in node.get_children():
+		var found := _find_button(child, text)
+		if found != null:
+			return found
+	return null
+
+
+func _push_touch(pos: Vector2, pressed: bool) -> void:
+	var ev := InputEventScreenTouch.new()
+	ev.index = 0
+	ev.position = pos
+	ev.pressed = pressed
+	root.push_input(ev, true) # local coords: headless window is 64x64, viewport stretched
+
+
+func _push_pad_button(device: int, button: int, pressed: bool) -> void:
+	var ev := InputEventJoypadButton.new()
+	ev.device = device
+	ev.button_index = button
+	ev.pressed = pressed
+	root.push_input(ev, true) # local coords: headless window is 64x64, viewport stretched
 
 
 func _bot(bot_id: int) -> Node:
@@ -71,7 +101,8 @@ func _process(_delta: float) -> bool:
 			_weapon = _player.get_node("Head/GunPivot")
 			_net.status_message.connect(func(text: String, is_error: bool) -> void:
 				_last_status = text
-				_last_status_error = is_error)
+				_last_status_error = is_error
+				_status_history.append(text))
 			_check(_player != null, "solo player spawned")
 			_check(int(_bots.call("get_bot_count")) == 5,
 				"5 bots spawned (got %d)" % int(_bots.call("get_bot_count")))
@@ -80,12 +111,60 @@ func _process(_delta: float) -> bool:
 				"waypoint graph built (%d nodes)" % (map.get("waypoints") as Array).size())
 			for i in range(1, 6):
 				_bot_start[i] = _bot(i).global_position
+		8:
+			# v0.4.1: every joypad binding must accept ANY device,
+			# and fire must have the R3 button fallback beside RT.
+			var bad_device := 0
+			var fire_has_r3 := false
+			for action in InputMap.get_actions():
+				for ev in InputMap.action_get_events(action):
+					if ev is InputEventJoypadButton or ev is InputEventJoypadMotion:
+						if ev.device != -1:
+							bad_device += 1
+						if action == "fire" and ev is InputEventJoypadButton \
+								and (ev as InputEventJoypadButton).button_index == JOY_BUTTON_RIGHT_STICK:
+							fire_has_r3 = true
+			_check(bad_device == 0, "all joypad bindings device=-1 (%d bad)" % bad_device)
+			_check(fire_has_r3, "fire has R3 button fallback")
+			# Force-build the touch layer (headless has no touchscreen).
+			var touch := _scene.get_node("TouchControls")
+			touch.set("_is_touch", true)
+			touch.call("_build")
+			touch.call("set_active", true)
+		10:
+			var fire_btn := _find_button(_scene.get_node("TouchControls"), "FIRE")
+			_check(fire_btn != null, "touch FIRE button exists")
+			if fire_btn != null:
+				_push_touch(fire_btn.get_global_rect().get_center(), true)
+		13:
+			_check(Input.is_action_pressed("fire"),
+				"simulated touch on FIRE presses fire action")
+			var fire_btn2 := _find_button(_scene.get_node("TouchControls"), "FIRE")
+			if fire_btn2 != null:
+				_push_touch(fire_btn2.get_global_rect().get_center(), false)
+		16:
+			_check(not Input.is_action_pressed("fire"),
+				"releasing touch FIRE releases fire action")
+			# R3 on a non-zero device id must fire too.
+			var r3 := InputEventJoypadButton.new()
+			r3.device = 7
+			r3.button_index = JOY_BUTTON_RIGHT_STICK
+			r3.pressed = true
+			Input.parse_input_event(r3)
+		18:
+			_check(Input.is_action_pressed("fire"),
+				"R3 on joypad device 7 presses fire action")
+			var r3_up := InputEventJoypadButton.new()
+			r3_up.device = 7
+			r3_up.button_index = JOY_BUTTON_RIGHT_STICK
+			r3_up.pressed = false
+			Input.parse_input_event(r3_up)
 		30:
 			_check(_player.is_on_floor(), "player on floor at %s" % _player.global_position)
 			_weapon.call("start_reload")
 		20:
 			Input.action_press("fire") # touch FIRE / mouse / RT path
-		22:
+		24:
 			var flash: Node = _weapon.get_node_or_null("MuzzleFlash")
 			_check(flash != null and flash.visible, "muzzle flash visible while firing")
 		25:
@@ -219,7 +298,73 @@ func _process(_delta: float) -> bool:
 				"failed connect returned to solo (mode=%d)" % int(_net.get("mode")))
 			_check(_last_status_error and _last_status.contains("relay"),
 				"plain-words lobby error surfaced: '%s'" % _last_status)
-	if _frame >= 1780 and not _done:
+		1760:
+			# Simulated touch on HOST ROOM: point at an unroutable
+			# address with a long timeout so CONNECTING persists
+			# long enough to assert, then CANCEL returns to solo.
+			_net.set("relay_base", "wss://10.255.255.1:9/room/")
+			_net.set("connect_timeout", 30.0)
+			_status_history.clear()
+			_scene.get_node("Lobby").call("open")
+		1772:
+			var host_btn := _find_button(_scene.get_node("Lobby"), "HOST ROOM")
+			_check(host_btn != null and host_btn.is_visible_in_tree(),
+				"lobby HOST ROOM button visible")
+			if host_btn != null:
+				_push_touch(host_btn.get_global_rect().get_center(), true)
+		1774:
+			var host_btn2 := _find_button(_scene.get_node("Lobby"), "HOST ROOM")
+			if host_btn2 != null:
+				_push_touch(host_btn2.get_global_rect().get_center(), false)
+		1778:
+			_check(int(_net.get("mode")) == 1 or _status_history.any(
+					func(t: String) -> bool: return t.contains("Hosting")),
+				"touch HOST ROOM initiates hosting (mode=%d, status=%s)" % [
+					int(_net.get("mode")), _status_history])
+			var cancel_btn := _find_button(_scene.get_node("Lobby"), "CANCEL")
+			if cancel_btn != null:
+				_push_touch(cancel_btn.get_global_rect().get_center(), true)
+		1782:
+			var cancel_btn2 := _find_button(_scene.get_node("Lobby"), "CANCEL")
+			if cancel_btn2 != null:
+				_push_touch(cancel_btn2.get_global_rect().get_center(), false)
+		1788:
+			_check(int(_net.get("mode")) == 0,
+				"touch CANCEL returns to solo (mode=%d)" % int(_net.get("mode")))
+			_scene.get_node("Lobby").call("close")
+		1796:
+			# Gamepad: A activates focused HOST (device 3), B closes.
+			_status_history.clear()
+			_scene.get_node("Lobby").call("open")
+		1808:
+			_push_pad_button(3, JOY_BUTTON_A, true)
+		1810:
+			_push_pad_button(3, JOY_BUTTON_A, false)
+		1814:
+			_check(int(_net.get("mode")) == 1 or _status_history.any(
+					func(t: String) -> bool: return t.contains("Hosting")),
+				"gamepad A on HOST initiates hosting (mode=%d, status=%s)" % [
+					int(_net.get("mode")), _status_history])
+			var cancel_btn3 := _find_button(_scene.get_node("Lobby"), "CANCEL")
+			if cancel_btn3 != null:
+				_push_touch(cancel_btn3.get_global_rect().get_center(), true)
+		1818:
+			var cancel_btn4 := _find_button(_scene.get_node("Lobby"), "CANCEL")
+			if cancel_btn4 != null:
+				_push_touch(cancel_btn4.get_global_rect().get_center(), false)
+		1824:
+			_check(int(_net.get("mode")) == 0,
+				"cancel after gamepad host returns to solo (mode=%d)" % int(_net.get("mode")))
+			_push_pad_button(3, JOY_BUTTON_B, true)
+		1828:
+			_push_pad_button(3, JOY_BUTTON_B, false)
+			_check(not _scene.get_node("Lobby").visible,
+				"gamepad B closes the lobby")
+			var hud := _scene.get_node("HUD")
+			var dbg: Label = hud.get("_debug_label")
+			_check(dbg != null and dbg.text.contains("INPUT") and dbg.text.contains("FIRE"),
+				"input debug readout live: '%s'" % (dbg.text if dbg != null else "missing"))
+	if _frame >= 1860 and not _done:
 		_done = true
 		if _failures.is_empty():
 			print("[smoke] PASS — all checks green")

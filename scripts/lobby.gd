@@ -1,4 +1,6 @@
 extends CanvasLayer
+
+const TouchButton := preload("res://scripts/touch_button.gd")
 ## Friendly Fire & Brimstone — multiplayer lobby (v0.3).
 ##
 ## Boot state is solo play, exactly like v0.2. This overlay opens
@@ -10,6 +12,14 @@ extends CanvasLayer
 ##
 ## While open: local player input is locked (typing your name must
 ## not walk you off a cliff), touch controls hide, mouse is freed.
+##
+## Gamepad (v0.4.1): Godot's built-in ui_accept has NO joypad button
+## (Enter/Space only), so a pad could move the focus selector over
+## HOST ROOM but A did nothing — exactly what Ben hit. The lobby now
+## handles A (activate) and B (close) itself, d-pad/left-stick move
+## focus via explicit neighbors, and the focused control gets a
+## bright outline so the selector is unmistakable. Hosting with the
+## default name needs no keyboard.
 
 var _net: Node = null
 var _name_edit: LineEdit = null
@@ -41,6 +51,7 @@ func _build() -> void:
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(dim)
 	var center := CenterContainer.new()
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(center)
 	var panel := PanelContainer.new()
@@ -53,6 +64,7 @@ func _build() -> void:
 	panel.add_theme_stylebox_override("panel", style)
 	center.add_child(panel)
 	var vbox := VBoxContainer.new()
+	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_theme_constant_override("separation", 14)
 	vbox.custom_minimum_size = Vector2(460, 0)
 	panel.add_child(vbox)
@@ -70,6 +82,8 @@ func _build() -> void:
 	_name_edit.max_length = 16
 	_name_edit.custom_minimum_size = Vector2(0, 56)
 	_name_edit.add_theme_font_size_override("font_size", 22)
+	_name_edit.focus_mode = Control.FOCUS_ALL
+	_add_focus_outline(_name_edit)
 	vbox.add_child(_name_edit)
 
 	_host_button = _button("HOST ROOM", 26)
@@ -77,6 +91,7 @@ func _build() -> void:
 	vbox.add_child(_host_button)
 
 	_join_row = HBoxContainer.new()
+	_join_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_join_row.add_theme_constant_override("separation", 10)
 	_code_edit = LineEdit.new()
 	_code_edit.placeholder_text = "ROOM CODE"
@@ -85,6 +100,8 @@ func _build() -> void:
 	_code_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_code_edit.add_theme_font_size_override("font_size", 26)
 	_code_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_code_edit.focus_mode = Control.FOCUS_ALL
+	_add_focus_outline(_code_edit)
 	_join_row.add_child(_code_edit)
 	_join_button = _button("JOIN", 26)
 	_join_button.custom_minimum_size = Vector2(150, 64)
@@ -109,10 +126,31 @@ func _build() -> void:
 	_close_button = _button("BACK TO GAME", 22)
 	_close_button.pressed.connect(close)
 	vbox.add_child(_close_button)
+	_wire_focus_neighbors()
+
+
+## Explicit focus chain so d-pad / left stick walk the whole lobby:
+## name -> HOST -> code <-> JOIN -> LEAVE/CANCEL -> BACK -> name.
+func _wire_focus_neighbors() -> void:
+	_name_edit.focus_neighbor_bottom = _name_edit.get_path_to(_host_button)
+	_name_edit.focus_neighbor_top = _name_edit.get_path_to(_close_button)
+	_host_button.focus_neighbor_top = _host_button.get_path_to(_name_edit)
+	_host_button.focus_neighbor_bottom = _host_button.get_path_to(_code_edit)
+	_code_edit.focus_neighbor_top = _code_edit.get_path_to(_host_button)
+	_code_edit.focus_neighbor_bottom = _code_edit.get_path_to(_leave_button)
+	_code_edit.focus_neighbor_right = _code_edit.get_path_to(_join_button)
+	_join_button.focus_neighbor_top = _join_button.get_path_to(_host_button)
+	_join_button.focus_neighbor_bottom = _join_button.get_path_to(_leave_button)
+	_join_button.focus_neighbor_left = _join_button.get_path_to(_code_edit)
+	_leave_button.focus_neighbor_top = _leave_button.get_path_to(_join_button)
+	_leave_button.focus_neighbor_bottom = _leave_button.get_path_to(_close_button)
+	_close_button.focus_neighbor_top = _close_button.get_path_to(_leave_button)
+	_close_button.focus_neighbor_bottom = _close_button.get_path_to(_name_edit)
 
 
 func _label(text: String, font_size: int, color: Color) -> Label:
 	var l := Label.new()
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE # labels never eat taps
 	l.text = text
 	l.add_theme_font_size_override("font_size", font_size)
 	l.add_theme_color_override("font_color", color)
@@ -120,11 +158,25 @@ func _label(text: String, font_size: int, color: Color) -> Label:
 
 
 func _button(text: String, font_size: int) -> Button:
-	var b := Button.new()
+	var b := TouchButton.new()
 	b.text = text
 	b.custom_minimum_size = Vector2(0, 64)
+	b.focus_mode = Control.FOCUS_ALL
 	b.add_theme_font_size_override("font_size", font_size)
+	_add_focus_outline(b)
 	return b
+
+
+## Bright coral outline on the focused control — the gamepad
+## selector must be obvious across the room.
+func _add_focus_outline(c: Control) -> void:
+	var style := StyleBoxFlat.new()
+	style.draw_center = false
+	style.border_color = Color(1.0, 0.435, 0.38)
+	style.set_border_width_all(4)
+	style.set_corner_radius_all(10)
+	style.set_content_margin_all(6)
+	c.add_theme_stylebox_override("focus", style)
 
 
 # ------------------------------------------------------------ open/close
@@ -142,7 +194,20 @@ func open() -> void:
 	_set_local_input(false)
 	_set_touch_active(false)
 	_refresh()
-	_host_button.grab_focus()
+	_focus_sensible.call_deferred()
+
+
+## Focus HOST when it's available; CANCEL/LEAVE while connecting or
+## in a room; never a hidden or disabled control.
+func _focus_sensible() -> void:
+	if not visible:
+		return
+	if _host_button.visible and not _host_button.disabled:
+		_host_button.grab_focus()
+	elif _leave_button.visible:
+		_leave_button.grab_focus()
+	else:
+		_close_button.grab_focus()
 
 
 func close() -> void:
@@ -167,6 +232,40 @@ func _set_touch_active(active: bool) -> void:
 
 
 # ---------------------------------------------------------------- events
+
+## Gamepad A activates, B closes. Handled here because Godot's
+## built-in ui_accept/ui_cancel carry no joypad buttons at all.
+## A on a text field just moves the selector onward (name -> HOST,
+## code -> JOIN) so a pad user is never trapped needing a keyboard;
+## hosting/joining with the default name works pad-only.
+func _input(event: InputEvent) -> void:
+	if not visible:
+		return
+	# LineEdit, like Button, only listens for mouse — with mouse
+	# emulation off, taps never focus the name/code fields. Focus
+	# them by hand so the phone keyboard opens for the room code.
+	if event is InputEventScreenTouch and event.pressed:
+		var pos := (event as InputEventScreenTouch).position
+		if _name_edit.is_visible_in_tree() and _name_edit.get_global_rect().has_point(pos):
+			_name_edit.grab_focus()
+		elif _code_edit.is_visible_in_tree() and _code_edit.get_global_rect().has_point(pos):
+			_code_edit.grab_focus()
+	if event is InputEventJoypadButton and event.pressed:
+		var jb := event as InputEventJoypadButton
+		if jb.button_index == JOY_BUTTON_B:
+			close()
+			get_viewport().set_input_as_handled()
+		elif jb.button_index == JOY_BUTTON_A:
+			var focused := get_viewport().gui_get_focus_owner()
+			if focused == _name_edit:
+				_host_button.grab_focus()
+			elif focused == _code_edit:
+				_join_button.grab_focus()
+			elif focused is Button and not (focused as Button).disabled:
+				(focused as Button).emit_signal("pressed")
+			else:
+				_focus_sensible()
+			get_viewport().set_input_as_handled()
 
 func _on_host_pressed() -> void:
 	if _net != null:
@@ -262,3 +361,10 @@ func _refresh() -> void:
 				line += " — down"
 			lines.append(line)
 		_room_info.text = "\n".join(lines)
+	# If the focused control just hid or disabled itself (hosting
+	# started, room joined), move the selector somewhere sensible.
+	if visible:
+		var focused := get_viewport().gui_get_focus_owner()
+		if focused == null or not focused.is_visible_in_tree() \
+				or (focused is Button and (focused as Button).disabled):
+			_focus_sensible.call_deferred()

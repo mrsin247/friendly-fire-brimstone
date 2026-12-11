@@ -1,11 +1,26 @@
-# FRIENDLY FIRE & BRIMSTONE — Greybox v0.4 (bots + arena APK)
+# FRIENDLY FIRE & BRIMSTONE — Greybox v0.4.1 (input hotfix APK)
 
 A switchable first-person / third-person comedy shooter in Godot 4.3+
 (tested on 4.3; Ben's Godot is 4.7), built from Ben and Gem's
 "Game Design Pitch" thread: bureaucratic mercenaries fighting turf wars
 over petty zoning disputes, in a comic-book world that knows it's failing.
 
-**This is v0.4, a greybox with bots and a real arena.** Ben played
+**v0.4.1 is an input hotfix on top of v0.4.** Ben installed v0.4
+and still couldn't shoot or host. Root causes found in code:
+(1) the project disables mouse-from-touch emulation, and Godot's
+Button only listens for mouse buttons — so every on-screen button
+(FIRE, PLAY ONLINE, HOST ROOM) was dead to touch while the stick
+and drag-look worked; buttons now answer real screen touches
+(`scripts/touch_button.gd`). (2) Every joypad binding was locked
+to device 0, and Godot's built-in ui_accept has no joypad button
+at all — a pad could move the lobby selector over HOST ROOM but A
+did nothing; all joypad bindings now accept any device, R3 is a
+fire fallback beside RT, and the lobby handles A (activate) / B
+(close) itself with a bright focus outline. A small input readout
+in the HUD corner (last input device, pad name/id, live FIRE
+state) names what the game sees if anything still fails.
+
+**v0.4 was a greybox with bots and a real arena.** Ben played
 v0.3 on his Pixel and called it: the map was a T you run back and
 forth on, houses were solid boxes, there was nobody to shoot, and
 shooting had no visible feedback. v0.4 answers all four: 5 bots
@@ -16,13 +31,13 @@ and lobby connection failures surface in plain words with a
 timeout and a CANCEL button instead of spinning silently. Still
 one placeholder rifle, no roster characters or game modes yet.
 
-## Play it on your phone (v0.4 APK)
+## Play it on your phone (v0.4.1 APK)
 
-`Friendly-Fire-Brimstone-v0.4.apk` — install it on the Pixel 8a
+`Friendly-Fire-Brimstone-v0.4.1.apk` — install it on the Pixel 8a
 (sideload: tap the APK, allow install from this source if it asks;
 if Play Protect blocks, More details → Install anyway; open it
 from Files/Downloads, not from inside Drive). Same signing key as
-v0.2/v0.3, so it installs right over them. GitHub release v0.4
+v0.2/v0.3/v0.4, so it installs right over them. GitHub release v0.4.1
 has the APK attached. Solo play drops you straight into the arena
 with 5 bots — no lobby needed to get a fight.
 
@@ -87,8 +102,11 @@ there is no parallel movement logic for touch or gamepad.
 **Gamepad (Bluetooth controller on Android, or any pad on desktop)**
 - **Left stick** move, **right stick** look (deadzone 0.2, so stick
   drift doesn't move you)
-- **RT** fire, **A** jump, **X** use storm drain, **B** reload,
-  **Y** switch camera, **LB** sprint (hold), **RB** crouch (hold)
+- **RT** fire (or **R3**, right-stick click), **A** jump, **X** use
+  storm drain, **B** reload, **Y** switch camera, **LB** sprint
+  (hold), **RB** crouch (hold), **START** lobby. In the lobby:
+  d-pad / left stick move the selector, **A** activates, **B**
+  closes — hosting with the default name needs no keyboard.
 
 ## What the greybox covers
 
@@ -273,6 +291,7 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `scripts/player.gd` | Movement + FPS/TPS camera rig + shared aim point |
 | `scripts/weapon.gd` | Hitscan rifle: fire, tracer, reload, hit marker |
 | `scripts/touch_controls.gd` | Touch layer: virtual stick, drag-look, action buttons |
+| `scripts/touch_button.gd` | Button that answers real screen touches (mouse emulation is off) |
 | `scripts/map_builder.gd` | Builds the arena at runtime + bot waypoint graph |
 | `scripts/bot.gd` | Bot fighter: AI (roam/engage/strafe/burst), puppet mode |
 | `scripts/bots.gd` | Bot manager: spawn, host simulation, client puppets, pathfinding |
@@ -291,7 +310,7 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `shaders/outline.gdshader` | Inverted-hull outline shader |
 | `export_presets.cfg` | Android export preset (APK, package `com.timberpocket.friendlyfire`) |
 | `friendly-fire-release.keystore` | **Release signing key — never lose this, never share it.** Same key signs every version so updates install over the old one. Passwords in `keystore.properties` (mode 600). Note: this JDK's keytool stores the key under the *store* password, so both passwords in the file are the same value. |
-| `Friendly-Fire-Brimstone-v0.4.apk` | Signed v0.4 APK (also on GitHub release v0.4) |
+| `Friendly-Fire-Brimstone-v0.4.1.apk` | Signed v0.4 APK (also on GitHub release v0.4) |
 
 ## Verification (this machine, Godot 4.3 headless + Xvfb)
 
@@ -382,18 +401,48 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
   sources excluded. APK is 45,576,607 bytes, sha256
   `5f950268a675b1f5a895971d12281503941b2149039af837aca63386ed2c441b`.
 
+### v0.4.1 input-hotfix verification
+
+- All 17 scripts pass `--check-only`: 0 errors. Headless editor
+  import clean. Headless run 300 frames: 0 script errors. Xvfb run
+  300 frames: 0 script errors.
+- Extended smoke test PASS (36 checks), including the new input
+  checks: every joypad binding in the InputMap is device=-1, fire
+  has the R3 fallback, a simulated screen touch on the FIRE button
+  presses the fire action (and releasing releases it), R3 on
+  joypad device 7 fires, a simulated touch on HOST ROOM initiates
+  hosting, gamepad A on the focused HOST ROOM initiates hosting,
+  gamepad B closes the lobby, and the input debug readout is live.
+- **Multiplayer regression: two headless clients against the
+  deployed relay PASS** — roster 2, movement sync both ways,
+  host-authoritative damage 100 → 76, 5 bots both sides (same
+  egress-forwarder caveat as v0.3/v0.4; relay and netcode are the
+  real deployed ones).
+- APK v0.4.1 verified: `apksigner verify` passes (v1/v2/v3, 1
+  signer, same key as v0.2–v0.4); `aapt dump badging` shows
+  versionCode 5, versionName 0.4.1, INTERNET permission,
+  native-code arm64-v8a + armeabi-v7a, no split attributes;
+  `zipalign -c` clean; relay sources excluded. APK is 45,589,054
+  bytes, sha256
+  `372f1aa0b7d110f046bbede398a4a7c057d28b1b3c1830152e132f951da6c53d`.
+
 ## Honest gaps
 
-- **v0.3 ran on Ben's Pixel 8a** (installed and played); **v0.4 has
-  not yet.** Bot difficulty feel, house-interior fights, and the
-  new shooting feedback are unproven until he plays it. Gamepad
-  mapping is still untested on a real controller.
-- **Why HOST ROOM failed on Ben's phone in v0.3 is still unknown**
-  (his WiFi-only phone at a house with no internet is the leading
-  suspect). v0.4 makes the failure readable: connecting state with
-  elapsed seconds, 12s timeout, plain-words errors, CANCEL. What
-  his screen says next time will name the cause. Also fixed: the
-  touch look area covered the PLAY ONLINE button and ate its taps.
+- **v0.4 ran on Ben's Pixel 8a** — and exposed the input bugs
+  v0.4.1 fixes: touch buttons dead (mouse emulation off + Button
+  is mouse-only), joypad bindings locked to device 0, lobby A
+  doing nothing. **v0.4.1 has not run on his phone yet**; whether
+  he plays touch or gamepad is still unconfirmed, which is why
+  both paths were fixed and the HUD readout names the input the
+  game sees. Bot difficulty feel and interior fights are still
+  his verdict to give.
+- **HOST ROOM on Ben's phone**: v0.3 failed silently, v0.4 made
+  failures readable (connecting state, 12s timeout, plain-words
+  errors, CANCEL) — but the tap/press itself never reached the
+  button (dead touch buttons / lobby A with no joypad binding),
+  which v0.4.1 fixes. Direct wss from his phone to the relay is
+  still unexercised; if hosting still fails, the lobby error and
+  the HUD input readout will name why.
 - Not run on real Windows or in Ben's Godot 4.7 copy; mouse feel,
   real input, and version opening are unproven until the Sarah PC test.
 - No real mouse/keyboard input was exercised here — firing, camera

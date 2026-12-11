@@ -1,4 +1,6 @@
 extends CanvasLayer
+
+const TouchButton := preload("res://scripts/touch_button.gd")
 ## Touch controls for the Android export (and any touchscreen).
 ## Only visible when a touchscreen is in use; desktop keeps
 ## mouse/keyboard and never sees this layer.
@@ -121,6 +123,7 @@ func _ready() -> void:
 
 func _build() -> void:
 	var joy := TouchJoystick.new()
+	joy.mouse_filter = Control.MOUSE_FILTER_STOP # intended: stick area
 	joy.anchor_top = 1.0
 	joy.anchor_bottom = 1.0
 	joy.offset_left = 24.0
@@ -130,6 +133,7 @@ func _build() -> void:
 	add_child(joy)
 
 	var look := TouchLookArea.new()
+	look.mouse_filter = Control.MOUSE_FILTER_STOP # intended: drag-look area
 	look.anchor_left = 0.42
 	look.anchor_right = 1.0
 	look.anchor_bottom = 0.58
@@ -184,9 +188,10 @@ func _build() -> void:
 
 
 func _make_button(text: String, offset: Vector2, size: Vector2, font_size: int) -> Button:
-	var b := Button.new()
+	var b := TouchButton.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
+	b.mouse_filter = Control.MOUSE_FILTER_STOP
 	b.anchor_left = 1.0
 	b.anchor_top = 1.0
 	b.anchor_right = 1.0

@@ -1,4 +1,6 @@
 extends CanvasLayer
+
+const TouchButton := preload("res://scripts/touch_button.gd")
 ## Friendly Fire & Brimstone — HUD: crosshair, health, ammo,
 ## camera mode, speed, help line, messages, hit marker, drain fade.
 ## v0.3 adds a room label and a PLAY ONLINE / ROOM button that opens
@@ -11,10 +13,14 @@ var _last_hp := 100
 var _hurt_rect: ColorRect = null
 var _room_label: Label = null
 var _online_button: Button = null
+var _debug_label: Label = null
+var _last_input_kind: String = "none yet"
+var _last_pad_device: int = -1
+var _debug_timer: float = 0.0
 
 const HELP_KEYBOARD := "WASD move    SHIFT sprint    C crouch    SPACE jump    V camera    CLICK fire    R reload    E use drain    TAB lobby    ESC release mouse"
 const HELP_TOUCH := "LEFT STICK move    DRAG right side to look    FIRE shoot    JUMP jump    CAM switch view    RUN sprint    CRCH crouch"
-const HELP_GAMEPAD := "LEFT STICK move    RIGHT STICK look    RT fire    A jump    X use drain    B reload    Y camera    LB sprint    RB crouch    START lobby"
+const HELP_GAMEPAD := "LEFT STICK move    RIGHT STICK look    RT/R3 fire    A jump    X use drain    B reload    Y camera    LB sprint    RB crouch    START lobby"
 
 @onready var health_label: Label = $HealthLabel
 @onready var ammo_label: Label = $AmmoLabel
@@ -46,6 +52,7 @@ func _ready() -> void:
 
 func _build_online_ui() -> void:
 	_room_label = Label.new()
+	_room_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_room_label.anchor_left = 0.5
 	_room_label.anchor_right = 0.5
 	_room_label.offset_left = -200.0
@@ -56,7 +63,7 @@ func _build_online_ui() -> void:
 	_room_label.add_theme_font_size_override("font_size", 18)
 	_room_label.add_theme_color_override("font_color", Color(0.965, 0.886, 0.498))
 	add_child(_room_label)
-	_online_button = Button.new()
+	_online_button = TouchButton.new()
 	_online_button.text = "PLAY ONLINE"
 	_online_button.focus_mode = Control.FOCUS_NONE # SPACE is jump, never UI
 	_online_button.anchor_left = 1.0
@@ -68,6 +75,57 @@ func _build_online_ui() -> void:
 	_online_button.add_theme_font_size_override("font_size", 20)
 	_online_button.pressed.connect(_on_online_pressed)
 	add_child(_online_button)
+	_build_debug_readout()
+
+
+## v0.4.1 input readout: last input device the game actually saw,
+## connected pad name/id, live fire-action state. If input still
+## fails on a real phone, this line names what the game sees.
+func _build_debug_readout() -> void:
+	_debug_label = Label.new()
+	_debug_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_debug_label.offset_left = 16.0
+	_debug_label.offset_top = 48.0
+	_debug_label.offset_right = 760.0
+	_debug_label.offset_bottom = 72.0
+	_debug_label.add_theme_font_size_override("font_size", 15)
+	_debug_label.add_theme_color_override("font_color", Color(0.75, 0.95, 0.85, 0.9))
+	_debug_label.add_theme_color_override("font_outline_color", Color(0.07, 0.06, 0.12))
+	_debug_label.add_theme_constant_override("outline_size", 5)
+	add_child(_debug_label)
+	_refresh_debug_readout()
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch or event is InputEventScreenDrag:
+		_last_input_kind = "touch"
+	elif event is InputEventJoypadButton:
+		_last_input_kind = "gamepad"
+		_last_pad_device = (event as InputEventJoypadButton).device
+	elif event is InputEventJoypadMotion:
+		var jm := event as InputEventJoypadMotion
+		if absf(jm.axis_value) > 0.35: # ignore stick drift noise
+			_last_input_kind = "gamepad"
+			_last_pad_device = jm.device
+	elif event is InputEventKey:
+		_last_input_kind = "keyboard"
+	elif event is InputEventMouseButton:
+		_last_input_kind = "mouse"
+
+
+func _refresh_debug_readout() -> void:
+	if _debug_label == null:
+		return
+	var pads := Input.get_connected_joypads()
+	var pad_text := "no pad"
+	if not pads.is_empty():
+		var pid: int = _last_pad_device if _last_pad_device in pads else pads[0]
+		pad_text = "pad #%d %s" % [pid, Input.get_joy_name(pid)]
+		if pads.size() > 1:
+			pad_text += " (+%d more)" % (pads.size() - 1)
+	var firing := Input.is_action_pressed("fire")
+	_debug_label.text = "INPUT %s | %s | FIRE %s" % [
+		_last_input_kind, pad_text, "ON" if firing else "off"]
 
 
 func _on_online_pressed() -> void:
@@ -140,6 +198,10 @@ func play_transition(duration: float) -> void:
 	tween.tween_property(fade_rect, "modulate:a", 0.0, duration * 0.5)
 
 func _process(delta: float) -> void:
+	_debug_timer -= delta
+	if _debug_timer <= 0.0:
+		_debug_timer = 0.15
+		_refresh_debug_readout()
 	if _msg_timer > 0.0:
 		_msg_timer -= delta
 		if _msg_timer <= 0.0:
