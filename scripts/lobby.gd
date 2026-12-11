@@ -1,0 +1,237 @@
+extends CanvasLayer
+## Friendly Fire & Brimstone — multiplayer lobby (v0.3).
+##
+## Boot state is solo play, exactly like v0.2. This overlay opens
+## from the HUD PLAY ONLINE button, TAB (keyboard), or START
+## (gamepad): host a room (get a 4-letter code), join with a code,
+## see who is in the room, leave back to solo. Hosting/joining drops
+## you straight into the game — no ready-check gate in v0.3; reopen
+## the lobby any time to see the code and player list.
+##
+## While open: local player input is locked (typing your name must
+## not walk you off a cliff), touch controls hide, mouse is freed.
+
+var _net: Node = null
+var _name_edit: LineEdit = null
+var _code_edit: LineEdit = null
+var _host_button: Button = null
+var _join_button: Button = null
+var _leave_button: Button = null
+var _close_button: Button = null
+var _join_row: HBoxContainer = null
+var _room_info: Label = null
+var _status_label: Label = null
+var _was_connecting: bool = false
+
+
+func _ready() -> void:
+	visible = false
+	_net = get_parent().get_node_or_null("Net")
+	_build()
+	if _net != null:
+		_net.session_changed.connect(_on_session_changed)
+		_net.status_message.connect(_on_status_message)
+
+
+func _build() -> void:
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.02, 0.05, 0.72)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(center)
+	var panel := PanelContainer.new()
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.10, 0.10, 0.16, 0.97)
+	style.border_color = Color(0.494, 0.839, 0.722)
+	style.set_border_width_all(3)
+	style.set_corner_radius_all(14)
+	style.set_content_margin_all(28)
+	panel.add_theme_stylebox_override("panel", style)
+	center.add_child(panel)
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	vbox.custom_minimum_size = Vector2(460, 0)
+	panel.add_child(vbox)
+
+	var title := _label("FRIENDLY FIRE\n& BRIMSTONE", 34, Color(0.965, 0.886, 0.498))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(title)
+	var sub := _label("Multiplayer — host a room, share the code", 17, Color(0.85, 0.88, 0.95))
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(sub)
+
+	_name_edit = LineEdit.new()
+	_name_edit.placeholder_text = "Your name"
+	_name_edit.text = "Player"
+	_name_edit.max_length = 16
+	_name_edit.custom_minimum_size = Vector2(0, 56)
+	_name_edit.add_theme_font_size_override("font_size", 22)
+	vbox.add_child(_name_edit)
+
+	_host_button = _button("HOST ROOM", 26)
+	_host_button.pressed.connect(_on_host_pressed)
+	vbox.add_child(_host_button)
+
+	_join_row = HBoxContainer.new()
+	_join_row.add_theme_constant_override("separation", 10)
+	_code_edit = LineEdit.new()
+	_code_edit.placeholder_text = "ROOM CODE"
+	_code_edit.max_length = 8
+	_code_edit.custom_minimum_size = Vector2(0, 64)
+	_code_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_code_edit.add_theme_font_size_override("font_size", 26)
+	_code_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_join_row.add_child(_code_edit)
+	_join_button = _button("JOIN", 26)
+	_join_button.custom_minimum_size = Vector2(150, 64)
+	_join_button.pressed.connect(_on_join_pressed)
+	_join_row.add_child(_join_button)
+	vbox.add_child(_join_row)
+
+	_room_info = _label("", 20, Color(0.92, 0.94, 1.0))
+	_room_info.visible = false
+	vbox.add_child(_room_info)
+
+	_status_label = _label("", 17, Color(0.75, 0.80, 0.90))
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(_status_label)
+
+	_leave_button = _button("LEAVE ROOM", 22)
+	_leave_button.visible = false
+	_leave_button.pressed.connect(_on_leave_pressed)
+	vbox.add_child(_leave_button)
+
+	_close_button = _button("BACK TO GAME", 22)
+	_close_button.pressed.connect(close)
+	vbox.add_child(_close_button)
+
+
+func _label(text: String, font_size: int, color: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_color", color)
+	return l
+
+
+func _button(text: String, font_size: int) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(0, 64)
+	b.add_theme_font_size_override("font_size", font_size)
+	return b
+
+
+# ------------------------------------------------------------ open/close
+
+func toggle() -> void:
+	if visible:
+		close()
+	else:
+		open()
+
+
+func open() -> void:
+	visible = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_set_local_input(false)
+	_set_touch_active(false)
+	_refresh()
+	_host_button.grab_focus()
+
+
+func close() -> void:
+	visible = false
+	_set_local_input(true)
+	_set_touch_active(true)
+	get_viewport().gui_release_focus()
+	if not (DisplayServer.is_touchscreen_available() or OS.has_feature("mobile")):
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _set_local_input(enabled: bool) -> void:
+	var me := get_tree().get_first_node_in_group("local_player")
+	if me != null:
+		me.set("input_enabled", enabled)
+
+
+func _set_touch_active(active: bool) -> void:
+	var touch := get_parent().get_node_or_null("TouchControls")
+	if touch != null and touch.has_method("set_active"):
+		touch.call("set_active", active)
+
+
+# ---------------------------------------------------------------- events
+
+func _on_host_pressed() -> void:
+	if _net != null:
+		_net.call("host_room", _name_edit.text)
+
+
+func _on_join_pressed() -> void:
+	if _net != null:
+		_net.call("join_room", _code_edit.text, _name_edit.text)
+
+
+func _on_leave_pressed() -> void:
+	if _net != null:
+		_net.call("leave_session")
+
+
+func _on_status_message(text: String) -> void:
+	if _status_label != null:
+		_status_label.text = text
+
+
+func _on_session_changed() -> void:
+	if _net == null:
+		return
+	var mode: int = int(_net.get("mode"))
+	# Drop-in flow: once a connect attempt lands in a room, close the
+	# lobby and put the player in the game.
+	if visible and _was_connecting and (mode == 2 or mode == 3): # HOST or CLIENT
+		_was_connecting = false
+		close()
+		return
+	_was_connecting = mode == 1 # CONNECTING
+	if visible:
+		_refresh()
+
+
+func _refresh() -> void:
+	if _net == null:
+		return
+	var mode: int = int(_net.get("mode"))
+	var in_session: bool = mode == 2 or mode == 3
+	var connecting: bool = mode == 1
+	_host_button.visible = not in_session
+	_join_row.visible = not in_session
+	_name_edit.editable = not in_session and not connecting
+	_host_button.disabled = connecting
+	_join_button.disabled = connecting
+	_code_edit.editable = not connecting
+	_leave_button.visible = in_session
+	_room_info.visible = in_session
+	if in_session:
+		var lines: Array[String] = []
+		lines.append("ROOM CODE:  %s" % String(_net.get("room_code")))
+		lines.append("")
+		var roster: Dictionary = _net.get("roster")
+		var my_id: int = multiplayer.get_unique_id()
+		var ids := roster.keys()
+		ids.sort()
+		for pid in ids:
+			var entry: Dictionary = roster[pid]
+			var line := "• %s" % String(entry.get("name", "Player"))
+			if int(pid) == 1:
+				line += " (host)"
+			if int(pid) == my_id:
+				line += " (you)"
+			if bool(entry.get("alive", true)):
+				line += " — HP %d" % int(entry.get("hp", 100))
+			else:
+				line += " — down"
+			lines.append(line)
+		_room_info.text = "\n".join(lines)

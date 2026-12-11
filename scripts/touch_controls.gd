@@ -11,8 +11,25 @@ extends CanvasLayer
 ## player/weapon methods the keyboard paths call. No parallel
 ## movement logic anywhere.
 
-var _player: Node = null
-var _weapon: Node = null
+var _is_touch: bool = false
+
+
+## Players spawn dynamically now (solo / host / join), so resolve the
+## local player lazily instead of caching a node at startup.
+func _get_player() -> Node:
+	return get_tree().get_first_node_in_group("local_player")
+
+
+func _get_weapon() -> Node:
+	var p := _get_player()
+	if p == null:
+		return null
+	return p.get_node_or_null("Head/GunPivot")
+
+
+## Lobby hides the touch layer while it is open.
+func set_active(active: bool) -> void:
+	visible = active and _is_touch
 
 
 class TouchJoystick:
@@ -73,7 +90,6 @@ class TouchLookArea:
 	## Dragging anywhere here looks around, via the player's
 	## apply_look() — the same yaw/pitch path as the mouse.
 
-	var player: Node = null
 	var _drag_id: int = -1
 	var _last: Vector2 = Vector2.ZERO
 
@@ -87,17 +103,16 @@ class TouchLookArea:
 		elif event is InputEventScreenDrag and event.index == _drag_id:
 			var delta: Vector2 = event.position - _last
 			_last = event.position
+			var player := get_tree().get_first_node_in_group("local_player")
 			if player != null:
 				player.call("apply_look", delta.x, delta.y)
 
 
 func _ready() -> void:
-	var touch := DisplayServer.is_touchscreen_available() or OS.has_feature("mobile")
-	if not touch:
+	_is_touch = DisplayServer.is_touchscreen_available() or OS.has_feature("mobile")
+	if not _is_touch:
 		visible = false
 		return
-	_player = get_parent().get_node("Player")
-	_weapon = get_parent().get_node("Player/Head/GunPivot")
 	_build()
 	var hud := get_parent().get_node_or_null("HUD")
 	if hud != null:
@@ -115,7 +130,6 @@ func _build() -> void:
 	add_child(joy)
 
 	var look := TouchLookArea.new()
-	look.player = _player
 	look.anchor_left = 0.42
 	look.anchor_right = 1.0
 	look.anchor_bottom = 0.58
@@ -127,23 +141,38 @@ func _build() -> void:
 	fire.button_up.connect(func() -> void: Input.action_release("fire"))
 
 	var jump := _make_button("JUMP", Vector2(-324, -164), Vector2(104, 104), 26)
-	jump.button_down.connect(func() -> void: _player.call("queue_jump"))
+	jump.button_down.connect(func() -> void:
+		var p := _get_player()
+		if p != null:
+			p.call("queue_jump"))
 
 	var cam := _make_button("CAM", Vector2(-448, -164), Vector2(104, 104), 26)
-	cam.button_down.connect(func() -> void: _player.call("toggle_camera"))
+	cam.button_down.connect(func() -> void:
+		var p := _get_player()
+		if p != null:
+			p.call("toggle_camera"))
 
 	var reload_b := _make_button("RLD", Vector2(-164, -344), Vector2(104, 104), 26)
-	reload_b.button_down.connect(func() -> void: _weapon.call("start_reload"))
+	reload_b.button_down.connect(func() -> void:
+		var w := _get_weapon()
+		if w != null:
+			w.call("start_reload"))
 
 	var use_b := _make_button("USE", Vector2(-324, -324), Vector2(104, 104), 26)
-	use_b.button_down.connect(func() -> void: _player.call("try_use_drain"))
+	use_b.button_down.connect(func() -> void:
+		var p := _get_player()
+		if p != null:
+			p.call("try_use_drain"))
 
 	var sprint := _make_button("RUN", Vector2(-448, -324), Vector2(104, 104), 26)
 	sprint.button_down.connect(func() -> void: Input.action_press("sprint"))
 	sprint.button_up.connect(func() -> void: Input.action_release("sprint"))
 
 	var crouch := _make_button("CRCH", Vector2(-572, -324), Vector2(104, 104), 26)
-	crouch.button_down.connect(func() -> void: _player.call("toggle_crouch"))
+	crouch.button_down.connect(func() -> void:
+		var p := _get_player()
+		if p != null:
+			p.call("toggle_crouch"))
 
 
 func _make_button(text: String, offset: Vector2, size: Vector2, font_size: int) -> Button:

@@ -1,5 +1,5 @@
 extends CharacterBody3D
-## Friendly Fire & Brimstone — v0.1 greybox player, v0.2 input rework.
+## Friendly Fire & Brimstone — player (v0.2 input rework, v0.3 multiplayer).
 ##
 ## FPS/TPS camera rig with ONE shared crosshair convergence point.
 ## The aim ray always starts at the FPS eye (Head) and runs along the
@@ -15,11 +15,19 @@ extends CharacterBody3D
 ## methods (queue_jump, toggle_crouch, try_use_drain, toggle_camera)
 ## that keyboard events call. No parallel movement logic anywhere.
 ##
+## Multiplayer (v0.3): one instance of this scene per player. The
+## LOCAL player (is_local) runs input/physics/camera exactly as v0.2.
+## REMOTE players run no input or physics — Net feeds them synced
+## state via set_target_state() and _process lerps them to it. Their
+## capsule stays on collision layer 1 so hitscan rays can hit them;
+## players still don't body-collide with each other (mask 2 = world).
+##
 ## Controls — keyboard/mouse: WASD move, SHIFT sprint, C toggle crouch
 ## (or hold CTRL), SPACE jump, MOUSE look, CLICK fire, R reload,
-## V switch FPS/TPS, E use storm drain, ESC release mouse.
+## V switch FPS/TPS, E use storm drain, TAB lobby, ESC release mouse.
 ## Gamepad: left stick move, right stick look, RT fire, A jump,
-## X use drain, B reload, Y camera, LB sprint, RB crouch (hold).
+## X use drain, B reload, Y camera, LB sprint, RB crouch (hold),
+## START lobby.
 ## Touch: left virtual stick, drag right side to look, on-screen
 ## buttons (see scripts/touch_controls.gd).
 
@@ -45,7 +53,18 @@ const TPS_BACK: float = 3.4
 const TPS_RIGHT: float = 0.7
 const TPS_UP: float = 0.55
 const SPAWN_POINT: Vector3 = Vector3(0.0, 2.0, 14.0)
+const MAX_HP: int = 100
+const REMOTE_LERP_RATE: float = 14.0 # 1/s exponential approach for remote players
 
+# Identity — set by Net via setup() before the node enters the tree.
+var peer_id: int = 1
+var is_local: bool = true
+var display_name: String = "Player"
+var player_color: Color = Color(0.494, 0.839, 0.722) # mint
+
+var hp: int = MAX_HP
+var alive: bool = true
+var input_enabled: bool = true # lobby turns this off while it is open
 var camera_mode: int = 0 # 0 = FPS, 1 = TPS
 var crouching: bool = false
 var teleporting: bool = false
@@ -59,26 +78,43 @@ var _teleport_timer: float = -1.0
 var _teleport_dest: Node = null
 var _just_captured: bool = false # the click that grabs the mouse must not fire the gun; cleared on button release
 var _gamepad_noted: bool = false
+# Remote-player interpolation targets (fed by Net sync_state RPCs).
+var _target_pos: Vector3 = Vector3.ZERO
+var _target_yaw: float = 0.0
+var _target_pitch: float = 0.0
+var _target_crouch: bool = false
+var _has_target: bool = false
 
 @onready var head: Node3D = $Head
 @onready var cam_fps: Camera3D = $Head/CameraFPS
 @onready var cam_tps: Camera3D = $Head/CameraTPS
 @onready var weapon: WeaponScript = $Head/GunPivot
+@onready var collision_shape: CollisionShape3D = $CollisionShape3D
 
 var body_mesh: MeshInstance3D = null
+var name_tag: Label3D = null
+
+
+func setup(p_peer_id: int, p_is_local: bool, p_name: String, p_color: Color) -> void:
+	peer_id = p_peer_id
+	is_local = p_is_local
+	display_name = p_name
+	player_color = p_color
+
 
 func _is_touch_device() -> bool:
 	return DisplayServer.is_touchscreen_available() or OS.has_feature("mobile")
 
+
 func _ready() -> void:
 	add_to_group("player")
+	if is_local:
+		add_to_group("local_player")
 	collision_layer = 1
 	collision_mask = 2
 	floor_snap_length = 0.3
-	# Touch devices have no mouse to capture; desktop grabs it.
-	if not _is_touch_device():
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	# Greybox body, visible only in TPS (the FPS camera sits inside it).
+	# Greybox body. Local player: visible only in TPS (the FPS camera
+	# sits inside it). Remote players: always visible.
 	body_mesh = MeshInstance3D.new()
 	var cap := CapsuleMesh.new()
 	cap.radius = 0.4
@@ -87,21 +123,66 @@ func _ready() -> void:
 	body_mesh.position = Vector3(0.0, 0.85, 0.0)
 	var m := ShaderMaterial.new()
 	m.shader = preload("res://shaders/toon.gdshader")
-	m.set_shader_parameter("albedo", Color(0.494, 0.839, 0.722))
+	m.set_shader_parameter("albedo", player_color)
 	m.set_shader_parameter("ink_color", Color(0.07, 0.06, 0.12))
 	body_mesh.material_override = m
-	body_mesh.visible = false
+	body_mesh.visible = not is_local
 	add_child(body_mesh)
+	# Name tag above the head (remote players only — you know who
+	# you are). Billboarded, proper depth so walls still hide people.
+	name_tag = Label3D.new()
+	name_tag.text = display_name
+	name_tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	name_tag.position = Vector3(0.0, 2.15, 0.0)
+	name_tag.font_size = 64
+	name_tag.pixel_size = 0.006
+	name_tag.modulate = Color(1, 1, 1)
+	name_tag.outline_size = 12
+	name_tag.outline_modulate = Color(0.07, 0.06, 0.12)
+	name_tag.visible = not is_local
+	add_child(name_tag)
+	if is_local:
+		cam_fps.current = true
+		cam_tps.current = false
+		# Touch devices have no mouse to capture; desktop grabs it.
+		if not _is_touch_device():
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	else:
+		cam_fps.current = false
+		cam_tps.current = false
+		weapon.set_process(false)
+		set_physics_process(false)
+		set_process_unhandled_input(false)
+		_target_pos = global_position
+		_target_yaw = rotation.y
+
+
+func _main() -> Node:
+	return get_tree().root.get_node_or_null("Main")
+
 
 func _get_hud() -> Node:
-	return get_parent().get_node_or_null("HUD")
+	var main := _main()
+	if main == null:
+		return null
+	return main.get_node_or_null("HUD")
+
+
+func _get_net() -> Node:
+	var main := _main()
+	if main == null:
+		return null
+	return main.get_node_or_null("Net")
+
 
 ## The one aim ray both cameras and the gun share.
 func aim_origin() -> Vector3:
 	return head.global_position
 
+
 func aim_dir() -> Vector3:
 	return -head.global_transform.basis.z
+
 
 func aim_point() -> Vector3:
 	var space := get_world_3d().direct_space_state
@@ -112,34 +193,98 @@ func aim_point() -> Vector3:
 		return hit["position"]
 	return aim_origin() + aim_dir() * AIM_DISTANCE
 
+
 func get_wish_dir() -> Vector3:
 	return _wish_dir
 
+
+func get_pitch() -> float:
+	return head.rotation.x
+
+
 func set_crouch(value: bool) -> void:
 	_crouch_toggle = value
+
 
 ## Public entry points shared by keyboard, touch buttons, and gamepad.
 func queue_jump() -> void:
 	_jump_queued = true
 
+
 func toggle_crouch() -> void:
 	_crouch_toggle = not _crouch_toggle
 
+
 func apply_look(dx: float, dy: float) -> void:
+	if not is_local or not input_enabled or not alive:
+		return
 	# Touch drag look: same yaw/pitch clamp as the mouse path.
 	rotate_y(-dx * TOUCH_LOOK_SENS)
 	_pitch = clampf(_pitch - dy * TOUCH_LOOK_SENS, -1.45, 1.45)
 	head.rotation.x = _pitch
 
+
 func toggle_camera() -> void:
+	if not is_local:
+		return
 	camera_mode = 1 - camera_mode
 	cam_fps.current = camera_mode == 0
 	cam_tps.current = camera_mode == 1
 	if body_mesh != null:
-		body_mesh.visible = camera_mode == 1
+		body_mesh.visible = alive and camera_mode == 1
 	var hud := _get_hud()
 	if hud != null:
 		hud.call("set_mode", camera_mode)
+
+
+## Net feeds remote players their synced state here; _process lerps.
+func set_target_state(pos: Vector3, yaw: float, pitch: float, p_crouching: bool) -> void:
+	_target_pos = pos
+	_target_yaw = yaw
+	_target_pitch = pitch
+	_target_crouch = p_crouching
+	if not _has_target:
+		_has_target = true
+		global_position = pos
+		rotation.y = yaw
+		head.rotation.x = pitch
+
+
+func set_display_name(p_name: String) -> void:
+	display_name = p_name
+	if name_tag != null:
+		name_tag.text = p_name
+
+
+func set_hp(value: int) -> void:
+	hp = clampi(value, 0, MAX_HP)
+	if is_local:
+		var hud := _get_hud()
+		if hud != null:
+			hud.call("set_health", hp)
+
+
+func set_dead(dead: bool) -> void:
+	alive = not dead
+	if body_mesh != null:
+		body_mesh.visible = alive and (not is_local or camera_mode == 1)
+	if name_tag != null:
+		name_tag.visible = alive and not is_local
+	weapon.visible = alive
+	collision_shape.disabled = dead
+	if dead:
+		weapon.set_firing(false)
+		velocity = Vector3.ZERO
+
+
+func respawn_at(pos: Vector3) -> void:
+	global_position = pos
+	velocity = Vector3.ZERO
+	_target_pos = pos
+	_has_target = true
+	set_hp(MAX_HP)
+	set_dead(false)
+
 
 func _update_tps_camera() -> void:
 	var origin := aim_origin()
@@ -158,6 +303,7 @@ func _update_tps_camera() -> void:
 	if cam_pos.distance_to(target) > 0.1:
 		cam_tps.look_at(target, Vector3.UP)
 
+
 func _note_gamepad() -> void:
 	if _gamepad_noted:
 		return
@@ -166,11 +312,25 @@ func _note_gamepad() -> void:
 	if hud != null:
 		hud.call("set_help_gamepad")
 
+
 func _unhandled_input(event: InputEvent) -> void:
+	if not is_local:
+		return
+	# Lobby toggle works even while the lobby has input locked.
+	if event.is_action_pressed("lobby_toggle"):
+		var main := _main()
+		if main != null:
+			var lobby := main.get_node_or_null("Lobby")
+			if lobby != null:
+				lobby.call("toggle")
+		return
+	if not input_enabled:
+		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		rotate_y(-event.relative.x * MOUSE_SENS)
-		_pitch = clampf(_pitch - event.relative.y * MOUSE_SENS, -1.45, 1.45)
-		head.rotation.x = _pitch
+		if alive:
+			rotate_y(-event.relative.x * MOUSE_SENS)
+			_pitch = clampf(_pitch - event.relative.y * MOUSE_SENS, -1.45, 1.45)
+			head.rotation.x = _pitch
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		# Firing is polled from the "fire" action in _process; the click
@@ -199,14 +359,16 @@ func _unhandled_input(event: InputEvent) -> void:
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
+
 func try_use_drain() -> void:
-	if teleporting:
+	if not is_local or not alive or teleporting:
 		return
 	for drain in get_tree().get_nodes_in_group("storm_drain"):
 		if drain.has_method("player_inside") and drain.has_method("can_use"):
 			if drain.player_inside(self) and drain.can_use():
 				drain.teleport_player(self)
 				return
+
 
 func start_teleport(from_drain: Node, to_drain: Node) -> void:
 	if teleporting:
@@ -220,6 +382,7 @@ func start_teleport(from_drain: Node, to_drain: Node) -> void:
 		hud.call("play_transition", 0.45)
 		hud.call("show_message", "Storm drain!", 2.0)
 
+
 func _finish_teleport() -> void:
 	global_position = _teleport_dest.global_position + Vector3(0.0, 1.5, 0.0)
 	var fwd: Vector3 = -global_transform.basis.z
@@ -230,13 +393,19 @@ func _finish_teleport() -> void:
 	teleporting = false
 	_teleport_dest = null
 
+
 func _physics_process(delta: float) -> void:
+	if not is_local:
+		return
 	if teleporting:
 		velocity = Vector3.ZERO
 		_teleport_timer -= delta
 		if _teleport_timer <= 0.0:
 			_finish_teleport()
 		move_and_slide()
+		return
+	if not alive:
+		velocity = Vector3.ZERO
 		return
 	var want_crouch: bool = _crouch_toggle or Input.is_action_pressed("crouch_hold")
 	crouching = want_crouch
@@ -247,8 +416,11 @@ func _physics_process(delta: float) -> void:
 		speed = SPRINT_SPEED
 	speed *= weapon.get_speed_mult()
 	# One vector for every scheme: WASD keys, left stick, touch stick
-	# (the touch stick presses these same actions).
-	var move_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	# (the touch stick presses these same actions). Lobby open or dead
+	# means no wish direction — gravity and friction still apply.
+	var move_vec := Vector2.ZERO
+	if input_enabled:
+		move_vec = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	_wish_dir = transform.basis * Vector3(move_vec.x, 0.0, move_vec.y)
 	if _wish_dir.length() > 1.0:
 		_wish_dir = _wish_dir.normalized()
@@ -260,7 +432,7 @@ func _physics_process(delta: float) -> void:
 		else:
 			velocity.x = move_toward(velocity.x, 0.0, GROUND_FRICTION * delta)
 			velocity.z = move_toward(velocity.z, 0.0, GROUND_FRICTION * delta)
-		if _jump_queued:
+		if _jump_queued and input_enabled:
 			velocity.y = JUMP_VELOCITY
 		else:
 			velocity.y = -0.5
@@ -273,29 +445,43 @@ func _physics_process(delta: float) -> void:
 	_jump_queued = false
 	move_and_slide()
 	# Crouch-slide into a storm drain teleports you (Gem's spec).
-	if crouching:
+	if crouching and input_enabled:
 		try_use_drain()
 	if global_position.y < -20.0:
-		global_position = SPAWN_POINT
+		var net := _get_net()
+		global_position = net.call("local_spawn_point") if net != null else SPAWN_POINT
 		velocity = Vector3.ZERO
 		var hud := _get_hud()
 		if hud != null:
 			hud.call("show_message", "Back from the void!", 2.0)
 
+
 func _process(delta: float) -> void:
+	if not is_local:
+		# Remote player: glide toward the last synced state.
+		if _has_target and alive:
+			var t := 1.0 - exp(-REMOTE_LERP_RATE * delta)
+			global_position = global_position.lerp(_target_pos, t)
+			rotation.y = lerp_angle(rotation.y, _target_yaw, t)
+			head.rotation.x = lerpf(head.rotation.x, _target_pitch, t)
+			crouching = _target_crouch
+			var target_y: float = EYE_CROUCH if crouching else EYE_STAND
+			head.position.y = move_toward(head.position.y, target_y, CROUCH_LERP_RATE * delta)
+		return
 	# Firing is polled here so mouse, gamepad RT (axis 5), and the touch
 	# FIRE button (which presses the same action) all take one path.
 	# The click that grabs the mouse is suppressed until it is released.
-	weapon.set_firing(not _just_captured and Input.is_action_pressed("fire"))
+	weapon.set_firing(alive and input_enabled and not _just_captured and Input.is_action_pressed("fire"))
 	# Right-stick look, polled: same yaw/pitch as the mouse path.
-	var look_vec: Vector2 = Input.get_vector("look_left", "look_right", "look_up", "look_down")
-	if look_vec.length() > 0.01:
-		rotate_y(-look_vec.x * JOYPAD_LOOK_SPEED * delta)
-		_pitch = clampf(_pitch - look_vec.y * JOYPAD_LOOK_SPEED * delta, -1.45, 1.45)
-		head.rotation.x = _pitch
+	if alive and input_enabled:
+		var look_vec: Vector2 = Input.get_vector("look_left", "look_right", "look_up", "look_down")
+		if look_vec.length() > 0.01:
+			rotate_y(-look_vec.x * JOYPAD_LOOK_SPEED * delta)
+			_pitch = clampf(_pitch - look_vec.y * JOYPAD_LOOK_SPEED * delta, -1.45, 1.45)
+			head.rotation.x = _pitch
 	# Crouch camera lerp: 0.75m over 0.12s.
-	var target_y: float = EYE_CROUCH if crouching else EYE_STAND
-	head.position.y = move_toward(head.position.y, target_y, CROUCH_LERP_RATE * delta)
+	var target_eye_y: float = EYE_CROUCH if crouching else EYE_STAND
+	head.position.y = move_toward(head.position.y, target_eye_y, CROUCH_LERP_RATE * delta)
 	if camera_mode == 1:
 		_update_tps_camera()
 	var hud := _get_hud()

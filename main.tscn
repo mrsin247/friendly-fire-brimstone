@@ -1,9 +1,10 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://scripts/map_builder.gd" id="1_map"]
 [ext_resource type="Script" path="res://scripts/hud.gd" id="2_hud"]
-[ext_resource type="PackedScene" path="res://player.tscn" id="3_player"]
 [ext_resource type="Script" path="res://scripts/touch_controls.gd" id="4_touch"]
+[ext_resource type="Script" path="res://scripts/net.gd" id="5_net"]
+[ext_resource type="Script" path="res://scripts/lobby.gd" id="6_lobby"]
 
 [sub_resource type="Environment" id="Environment_1"]
 background_mode = 1
@@ -29,8 +30,10 @@ shadow_enabled = true
 [node name="Map" type="Node3D" parent="."]
 script = ExtResource("1_map")
 
-[node name="Player" parent="." instance=ExtResource("3_player")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 14)
+[node name="Players" type="Node3D" parent="."]
+
+[node name="Net" type="Node" parent="."]
+script = ExtResource("5_net")
 
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("2_hud")
@@ -94,7 +97,7 @@ offset_right = 560.0
 offset_bottom = -8.0
 theme_override_font_sizes/font_size = 14
 horizontal_alignment = 1
-text = "WASD move    SHIFT sprint    C crouch    SPACE jump    V camera    CLICK fire    R reload    E use drain    ESC release mouse"
+text = "WASD move    SHIFT sprint    C crouch    SPACE jump    V camera    CLICK fire    R reload    E use drain    TAB lobby    ESC release mouse"
 
 [node name="Crosshair" type="Label" parent="HUD"]
 anchor_left = 0.5
@@ -146,3 +149,7 @@ horizontal_alignment = 1
 [node name="TouchControls" type="CanvasLayer" parent="."]
 layer = 2
 script = ExtResource("4_touch")
+
+[node name="Lobby" type="CanvasLayer" parent="."]
+layer = 3
+script = ExtResource("6_lobby")

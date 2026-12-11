@@ -21,12 +21,16 @@ func _initialize() -> void:
 	var packed := load("res://main.tscn") as PackedScene
 	_scene = packed.instantiate()
 	root.add_child(_scene)
-	_player = _scene.get_node("Player")
-	_weapon = _scene.get_node("Player/Head/GunPivot")
 	print("[smoke] scene loaded")
 
 func _process(delta: float) -> bool:
 	_frame += 1
+	if _frame == 5:
+		# v0.3: Net spawns the solo player dynamically under Players/;
+		# look it up after _ready has run.
+		_player = _scene.get_node("Net").call("get_local_player")
+		_weapon = _player.get_node("Head/GunPivot")
+		print("[smoke] solo player found: ", _player != null)
 	if _frame == 10:
 		print("[smoke] player on floor: ", _player.is_on_floor(), " pos: ", _player.global_position)
 	if _frame == 20:

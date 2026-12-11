@@ -24,6 +24,8 @@ func _on_body_entered(body: Node3D) -> void:
 	if not body is PlayerScript:
 		return
 	var player := body as PlayerScript
+	if not player.is_local:
+		return # remote players bounce on their own machine; sync carries it
 	if player.velocity.y > 1.0:
 		return # moving up through the cylinder — don't re-bounce mid-air
 	var hv := Vector3(player.velocity.x, 0.0, player.velocity.z) * HORIZONTAL_BOOST

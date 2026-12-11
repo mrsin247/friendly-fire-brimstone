@@ -18,7 +18,9 @@ func _ready() -> void:
 	body_exited.connect(_on_body_exited)
 
 func _on_body_entered(body: Node3D) -> void:
-	if body is PlayerScript:
+	# Only the local player uses drains; remote players teleport on
+	# their own machine and position sync carries the result.
+	if body is PlayerScript and (body as PlayerScript).is_local:
 		_player_inside = body
 
 func _on_body_exited(body: Node3D) -> void:

@@ -1,22 +1,52 @@
-# FRIENDLY FIRE & BRIMSTONE — Greybox v0.2 (Android APK)
+# FRIENDLY FIRE & BRIMSTONE — Greybox v0.3 (multiplayer APK)
 
 A switchable first-person / third-person comedy shooter in Godot 4.3+
 (tested on 4.3; Ben's Godot is 4.7), built from Ben and Gem's
 "Game Design Pitch" thread: bureaucratic mercenaries fighting turf wars
 over petty zoning disputes, in a comic-book world that knows it's failing.
 
-**This is v0.2, a greybox.** One blockout map, one placeholder rifle,
-the FPS/TPS camera rig, and the halftone toon shader — now as a
-playable Android APK with touch controls and gamepad support. No
-characters, no second map, no game modes yet — Gem's recommendation was
-to lock the camera rig and the look first, and that's what this is.
+**This is v0.3, a greybox with multiplayer.** One blockout map, one
+placeholder rifle, the FPS/TPS camera rig, the halftone toon shader,
+touch controls and gamepad support — and now room-code multiplayer:
+host a room, share the code, friends join and shoot each other around
+Suburbia. No characters, no second map, no game modes yet — Gem's
+recommendation was to lock the camera rig and the look first, and
+that's what this is.
 
-## Play it on your phone (v0.2 APK)
+## Play it on your phone (v0.3 APK)
 
-`Friendly-Fire-Brimstone-v0.2.apk` — install it on the Pixel 8a
+`Friendly-Fire-Brimstone-v0.3.apk` — install it on the Pixel 8a
 (sideload: tap the APK, allow install from this source if it asks).
-Same signing key as all future versions, so v0.3 will install right
-over it. GitHub release v0.2 has the APK attached.
+Same signing key as v0.2, so it installs right over it. GitHub
+release v0.3 has the APK attached.
+
+## Multiplayer (v0.3)
+
+Room-code play through a Cloudflare relay — no port forwarding, works
+behind NAT:
+
+1. Tap **PLAY ONLINE** on the HUD (or press **TAB**, or gamepad
+   **START**) to open the lobby.
+2. Type your name. To host, tap **HOST ROOM** — you get a join code.
+   Read the code to your friend.
+3. To join, type the code and tap **JOIN**.
+4. The lobby lists everyone in the room with their HP. You're in the
+   game as soon as you host or join — the lobby is an overlay, not a
+   waiting room. Close it and play; reopen it any time to check the
+   roster or **LEAVE ROOM**.
+
+Up to 8 players per room. Everyone is a colored toon capsule with a
+name tag. The rifle does Gem's assault-rifle damage (24 body / 38
+head, host-authoritative); death respawns you after 3 seconds. Solo
+play is unchanged — just don't open the lobby.
+
+**How it works:** a Cloudflare Worker (`friendly-fire-relay`) with one
+Durable Object per room code relays packets between players over
+WebSocket (`wss://friendly-fire-relay.benmiller8291.workers.dev/room/<CODE>`).
+The host is peer 1 and calls the damage; if the host leaves, the room
+closes for everyone (no host migration yet). Relay source is in
+`relay/worker.js` and is excluded from the APK. Firebase profiles /
+XP / friends come after this build — nothing account-based is in v0.3.
 
 ## Open it on desktop
 
@@ -204,13 +234,18 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `scripts/trampoline.gd` | Trampoline bounce |
 | `scripts/storm_drain.gd` | Drain teleport pairs |
 | `scripts/target.gd` | Shooting targets that tip over |
-| `scripts/hud.gd` | Crosshair, HP, ammo, mode, speed, help, fade |
+| `scripts/hud.gd` | Crosshair, HP, ammo, mode, speed, help, fade, PLAY ONLINE button |
+| `scripts/lobby.gd` | Multiplayer lobby overlay: name, host/join, roster, leave |
+| `scripts/net.gd` | Multiplayer session: roster, spawn, damage, respawn |
+| `scripts/relay_peer.gd` | MultiplayerPeerExtension wrapping one WebSocketPeer to the relay |
+| `scripts/mp_test.gd` | Two-client multiplayer proof test (headless, against the live relay) |
+| `relay/worker.js` | Cloudflare Worker + Durable Object room relay (excluded from the APK) |
 | `scripts/smoke_test.gd` | Headless smoke test (see below) |
 | `shaders/toon.gdshader` | Halftone toon shader |
 | `shaders/outline.gdshader` | Inverted-hull outline shader |
 | `export_presets.cfg` | Android export preset (APK, package `com.timberpocket.friendlyfire`) |
 | `friendly-fire-release.keystore` | **Release signing key — never lose this, never share it.** Same key signs every version so updates install over the old one. Passwords in `keystore.properties` (mode 600). Note: this JDK's keytool stores the key under the *store* password, so both passwords in the file are the same value. |
-| `Friendly-Fire-Brimstone-v0.2.apk` | Signed v0.2 APK (also on GitHub release v0.2) |
+| `Friendly-Fire-Brimstone-v0.3.apk` | Signed v0.3 APK (also on GitHub release v0.3) |
 
 ## Verification (this machine, Godot 4.3 headless + Xvfb)
 
@@ -242,6 +277,36 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
   `com.godot.game.GodotApp`. APK is 45,493,672 bytes, sha256
   `8e50b0d4133e5367409e3fed13a3a12feda8756e6ee3f0f123ff8ab1e12d16f7`.
 
+### v0.3 multiplayer verification
+
+- All 13 scripts pass `--check-only`: 0 errors.
+- Headless editor import: clean, exit 0. Headless run of the main
+  scene, 300 frames: 0 script errors. Xvfb run, 300 frames: 0 script
+  errors (ALSA no-sound-card noise only, same as above).
+- Solo smoke test still passes — solo play is unregressed from v0.2.
+- **Two headless Godot clients against the deployed relay: PASS,
+  twice.** Host created a room, client joined by code, roster reached
+  2 on both sides with names registered, remote player nodes visible,
+  movement synced both ways, host fired and client HP dropped 100 → 76
+  on both sides (host-authoritative damage). Caveat: this VM's egress
+  is intercepted and Godot can't use the egress proxy, so the test
+  clients reached the real deployed relay through a local
+  TLS-terminating forwarder — the relay, Durable Object, protocol, and
+  netcode exercised were the real deployed ones; only the last network
+  hop differed. Direct wss from a real phone is the standard path but
+  has not been exercised yet.
+- Architecture note: `WebSocketMultiplayerPeer.create_server()` binds
+  a listening port, which can't work through a relay for phones behind
+  NAT. The peer is a `MultiplayerPeerExtension` wrapping one
+  `WebSocketPeer` to the relay instead — same topology (host = peer 1,
+  Durable Object forwards packets), different peer class.
+- APK v0.3 verified: `apksigner verify` passes (v1/v2/v3, 1 signer);
+  `aapt dump badging` shows versionCode 3, versionName 0.3,
+  `android.permission.INTERNET`, native-code arm64-v8a + armeabi-v7a,
+  no split attributes; `zipalign -c` clean; relay sources excluded
+  from the APK. APK is 45,531,126 bytes, sha256
+  `d75c4ef70f0c48b740aa0f299f1ea5afc05a0b16a5fb3fac046aea97750c581e`.
+
 ## Honest gaps
 
 - **The APK has not run on a real phone or with a real gamepad.**
@@ -261,6 +326,15 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 - The TPS camera pulls in when a wall is behind you, but there is no
   full collision-aware boom yet — in tight corners the camera can
   still clip a roof edge.
-- Multiplayer is queued AFTER this APK (v0.3): rooms + Cloudflare
-  Durable Objects relay, then Firebase profiles/XP/items + friends.
-  Nothing multiplayer is in this build.
+- Multiplayer is proven between two headless clients through the live
+  relay, but **not yet on real phones**: direct wss from a phone to
+  Cloudflare, mobile-data latency, and two-human feel are unmeasured.
+- The host must stay connected — if the host leaves, the room closes
+  for everyone. No host migration yet.
+- Movement is client-authoritative and hits are shooter-reported (the
+  host validates damage), so a modified client could cheat. Fine for
+  friends with a room code; not cheat-proof.
+- The cul-de-sac shooting targets are local-only per client, not
+  synchronized between players.
+- Firebase profiles / XP / items / friends are queued after this
+  build. Nothing account-based is in v0.3.

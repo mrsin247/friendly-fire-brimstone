@@ -126,21 +126,50 @@ func _shoot() -> void:
 	var dir: Vector3 = -head.global_transform.basis.z
 	var space := get_world_3d().direct_space_state
 	var player := get_parent().get_parent() as CollisionObject3D
+	# Mask 1|2: players (layer 1) + world/targets (layer 2). Own body
+	# excluded by RID so you can't shoot yourself.
 	var query := PhysicsRayQueryParameters3D.create(
-		origin, origin + dir * RANGE, 2, [player.get_rid()])
+		origin, origin + dir * RANGE, 1 | 2, [player.get_rid()])
 	var hit := space.intersect_ray(query)
 	var end: Vector3 = origin + dir * RANGE
+	var hit_player := false
 	if hit:
 		end = hit["position"]
 		var collider: Object = hit["collider"]
+		var hud := _get_hud()
 		if collider is Node and (collider as Node).is_in_group("target"):
 			(collider as Node).call("on_shot")
-		var hud := _get_hud()
-		if hud != null:
-			hud.call("flash_hit")
-		_word(end, "PING!", Color(0.4, 0.95, 1.0))
+			if hud != null:
+				hud.call("flash_hit")
+			_word(end, "PING!", Color(0.4, 0.95, 1.0))
+		elif collider is Node and (collider as Node).is_in_group("player"):
+			hit_player = true
+			# Multiplayer hit: Net routes it to the host, which owns HP.
+			# Headshot = hit in the top slice of the capsule.
+			var victim := collider as Node3D
+			var headshot: bool = end.y - victim.global_position.y > 1.35
+			var net := _get_net()
+			if net != null:
+				net.call("report_player_hit", int(victim.get("peer_id")), headshot)
+			if hud != null:
+				hud.call("flash_hit")
+			_word(end, "OW!", Color(1.0, 0.435, 0.38))
+		else:
+			if hud != null:
+				hud.call("flash_hit")
+			_word(end, "PING!", Color(0.4, 0.95, 1.0))
 	_spawn_tracer(_muzzle.global_position, end)
+	var net2 := _get_net()
+	if net2 != null:
+		net2.call("notify_shot", _muzzle.global_position, end, hit_player)
 	_update_hud()
+
+
+func _get_net() -> Node:
+	var main := _main_scene()
+	if main == null:
+		return null
+	return main.get_node_or_null("Net")
 
 func _spawn_tracer(from: Vector3, to: Vector3) -> void:
 	var dist: float = from.distance_to(to)
