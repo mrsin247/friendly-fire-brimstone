@@ -1,0 +1,5 @@
+.godot/
+*.apk
+friendly-fire-release.keystore
+keystore.properties
+*.idsig

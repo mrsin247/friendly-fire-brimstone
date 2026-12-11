@@ -1,28 +1,53 @@
-# FRIENDLY FIRE & BRIMSTONE — Greybox v0.1
+# FRIENDLY FIRE & BRIMSTONE — Greybox v0.2 (Android APK)
 
 A switchable first-person / third-person comedy shooter in Godot 4.3+
 (tested on 4.3; Ben's Godot is 4.7), built from Ben and Gem's
 "Game Design Pitch" thread: bureaucratic mercenaries fighting turf wars
 over petty zoning disputes, in a comic-book world that knows it's failing.
 
-**This is v0.1, a greybox.** One blockout map, one placeholder rifle,
-the FPS/TPS camera rig, and the halftone toon shader. No characters,
-no second map, no game modes yet — Gem's recommendation was to lock the
-camera rig and the look first, and that's what this is.
+**This is v0.2, a greybox.** One blockout map, one placeholder rifle,
+the FPS/TPS camera rig, and the halftone toon shader — now as a
+playable Android APK with touch controls and gamepad support. No
+characters, no second map, no game modes yet — Gem's recommendation was
+to lock the camera rig and the look first, and that's what this is.
 
-## Open it
+## Play it on your phone (v0.2 APK)
+
+`Friendly-Fire-Brimstone-v0.2.apk` — install it on the Pixel 8a
+(sideload: tap the APK, allow install from this source if it asks).
+Same signing key as all future versions, so v0.3 will install right
+over it. GitHub release v0.2 has the APK attached.
+
+## Open it on desktop
 
 Open `project.godot` in Godot, then run the project (F5). You spawn on
 the south road of the cul-de-sac, facing the Golden Lawn Flamingo.
 
 ## Controls
 
+All three schemes drive the **same Input actions** (`project.godot`
+`[input]` section) and the same code paths in `scripts/player.gd` —
+there is no parallel movement logic for touch or gamepad.
+
+**Keyboard / mouse**
 - **WASD** move, **SHIFT** sprint, **C** toggle crouch (or hold **CTRL**),
   **SPACE** jump, **MOUSE** look
 - **V** switch first-person / third-person (over-the-shoulder)
 - **CLICK** fire the rifle (full-auto), **R** reload
 - **E** use a storm drain (or crouch-slide into one)
 - **ESC** release the mouse (click again to grab it back)
+
+**Touch (shows only on touchscreens / Android)**
+- **Left virtual stick** move, **drag the right side** to look
+- **FIRE** shoot (hold), **JUMP** jump, **RLD** reload, **USE** storm drain
+- **CAM** switch first-person / third-person, **RUN** sprint (hold),
+  **CRCH** toggle crouch
+
+**Gamepad (Bluetooth controller on Android, or any pad on desktop)**
+- **Left stick** move, **right stick** look (deadzone 0.2, so stick
+  drift doesn't move you)
+- **RT** fire, **A** jump, **X** use storm drain, **B** reload,
+  **Y** switch camera, **LB** sprint (hold), **RB** crouch (hold)
 
 ## What the greybox covers
 
@@ -174,6 +199,7 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `player.tscn` | Player: capsule, head, FPS + TPS cameras, gun pivot |
 | `scripts/player.gd` | Movement + FPS/TPS camera rig + shared aim point |
 | `scripts/weapon.gd` | Hitscan rifle: fire, tracer, reload, hit marker |
+| `scripts/touch_controls.gd` | Touch layer: virtual stick, drag-look, action buttons |
 | `scripts/map_builder.gd` | Builds the whole greybox map at runtime |
 | `scripts/trampoline.gd` | Trampoline bounce |
 | `scripts/storm_drain.gd` | Drain teleport pairs |
@@ -182,10 +208,13 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 | `scripts/smoke_test.gd` | Headless smoke test (see below) |
 | `shaders/toon.gdshader` | Halftone toon shader |
 | `shaders/outline.gdshader` | Inverted-hull outline shader |
+| `export_presets.cfg` | Android export preset (APK, package `com.timberpocket.friendlyfire`) |
+| `friendly-fire-release.keystore` | **Release signing key — never lose this, never share it.** Same key signs every version so updates install over the old one. Passwords in `keystore.properties` (mode 600). Note: this JDK's keytool stores the key under the *store* password, so both passwords in the file are the same value. |
+| `Friendly-Fire-Brimstone-v0.2.apk` | Signed v0.2 APK (also on GitHub release v0.2) |
 
 ## Verification (this machine, Godot 4.3 headless + Xvfb)
 
-- All 8 scripts pass `--check-only`: 0 errors.
+- All 9 scripts pass `--check-only`: 0 errors.
 - Headless editor import: clean, exit 0.
 - Headless run of the main scene, 300 frames: 0 script errors.
 - Xvfb run of the main scene, 300 frames: 0 script errors (the one
@@ -193,14 +222,32 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
   back to the dummy audio driver — not a build issue).
 - Headless smoke test (`godot --headless -s
   res://scripts/smoke_test.gd`): loads the scene and exercises fire
-  (ammo 30 → 29), reload, FPS→TPS toggle, crouch, trampoline bounce
-  (velocity.y = 18.5 exactly), and a storm-drain teleport (exits at
-  the paired drain, moving forward). PASS, 0 script errors.
+  (ammo 30 → 29 through the shared "fire" action), reload, the
+  touch-stick move actions (wish dir (0,0,-1), moving forward),
+  right-stick look (yaw changes), FPS→TPS toggle, crouch, trampoline
+  bounce (velocity.y = 18.5 exactly), and a storm-drain teleport
+  (exits at the paired drain, moving forward). PASS, 0 script errors.
 - The "Parameter m is null" dummy-renderer noise in headless logs
   also appears in the SS Miller baseline — not a build bug.
+- Android export: Godot 4.3 export templates had to be downloaded
+  (official 4.3-stable .tpz, ~1.07 GB) — this VM had none installed.
+  The export also needed `rendering/textures/vram_compression/
+  import_etc2_astc=true` in `project.godot`; without it the Android
+  export fails with a blank "configuration errors" message (Godot's
+  own validation quirk — no error text is printed for that check).
+- APK verified: `apksigner verify` passes (v1/v2/v3 schemes, 1
+  signer); `aapt dump badging` shows package
+  `com.timberpocket.friendlyfire`, versionCode 2, versionName 0.2,
+  min SDK 21, target SDK 34, launchable activity
+  `com.godot.game.GodotApp`. APK is 45,493,672 bytes, sha256
+  `8e50b0d4133e5367409e3fed13a3a12feda8756e6ee3f0f123ff8ab1e12d16f7`.
 
 ## Honest gaps
 
+- **The APK has not run on a real phone or with a real gamepad.**
+  Touch feel, the look-drag speed, button sizes, and the gamepad
+  mapping are unproven until Ben installs it on his Pixel 8a — that
+  install is the real test. Same for a Bluetooth controller.
 - Not run on real Windows or in Ben's Godot 4.7 copy; mouse feel,
   real input, and version opening are unproven until the Sarah PC test.
 - No real mouse/keyboard input was exercised here — firing, camera
@@ -214,3 +261,6 @@ Mint green #7ED6B8, buttercream yellow #F6E27F, flamingo coral
 - The TPS camera pulls in when a wall is behind you, but there is no
   full collision-aware boom yet — in tight corners the camera can
   still clip a roof edge.
+- Multiplayer is queued AFTER this APK (v0.3): rooms + Cloudflare
+  Durable Objects relay, then Firebase profiles/XP/items + friends.
+  Nothing multiplayer is in this build.

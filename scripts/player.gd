@@ -1,5 +1,5 @@
 extends CharacterBody3D
-## Friendly Fire & Brimstone — v0.1 greybox player.
+## Friendly Fire & Brimstone — v0.1 greybox player, v0.2 input rework.
 ##
 ## FPS/TPS camera rig with ONE shared crosshair convergence point.
 ## The aim ray always starts at the FPS eye (Head) and runs along the
@@ -9,9 +9,19 @@ extends CharacterBody3D
 ## same ray. No smoothing lag on the aim: the TPS camera position is
 ## recomputed from the head every frame.
 ##
-## Controls: WASD move, SHIFT sprint, C toggle crouch (or hold CTRL),
-## SPACE jump, MOUSE look, CLICK fire, R reload, V switch FPS/TPS,
-## E use storm drain, ESC release mouse.
+## Input: keyboard/mouse, touch, and gamepad ALL drive the same Input
+## actions (project.godot [input] section) and the same code paths.
+## Touch buttons press/release those actions or call the same public
+## methods (queue_jump, toggle_crouch, try_use_drain, toggle_camera)
+## that keyboard events call. No parallel movement logic anywhere.
+##
+## Controls — keyboard/mouse: WASD move, SHIFT sprint, C toggle crouch
+## (or hold CTRL), SPACE jump, MOUSE look, CLICK fire, R reload,
+## V switch FPS/TPS, E use storm drain, ESC release mouse.
+## Gamepad: left stick move, right stick look, RT fire, A jump,
+## X use drain, B reload, Y camera, LB sprint, RB crouch (hold).
+## Touch: left virtual stick, drag right side to look, on-screen
+## buttons (see scripts/touch_controls.gd).
 
 const WeaponScript := preload("res://scripts/weapon.gd")
 
@@ -25,6 +35,8 @@ const GROUND_ACCEL: float = 65.0
 const GROUND_FRICTION: float = 55.0
 const AIR_ACCEL: float = 18.0
 const MOUSE_SENS: float = 0.0022
+const JOYPAD_LOOK_SPEED: float = 2.6 # rad/s at full right-stick deflection
+const TOUCH_LOOK_SENS: float = 0.0042 # rad per pixel of look drag
 const EYE_STAND: float = 1.6
 const EYE_CROUCH: float = 0.85 # 1.6 - 0.75
 const CROUCH_LERP_RATE: float = 6.25 # 0.75m over 0.12s
@@ -45,6 +57,8 @@ var _crouch_toggle: bool = false
 var _jump_queued: bool = false
 var _teleport_timer: float = -1.0
 var _teleport_dest: Node = null
+var _just_captured: bool = false # the click that grabs the mouse must not fire the gun; cleared on button release
+var _gamepad_noted: bool = false
 
 @onready var head: Node3D = $Head
 @onready var cam_fps: Camera3D = $Head/CameraFPS
@@ -53,12 +67,17 @@ var _teleport_dest: Node = null
 
 var body_mesh: MeshInstance3D = null
 
+func _is_touch_device() -> bool:
+	return DisplayServer.is_touchscreen_available() or OS.has_feature("mobile")
+
 func _ready() -> void:
 	add_to_group("player")
 	collision_layer = 1
 	collision_mask = 2
 	floor_snap_length = 0.3
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	# Touch devices have no mouse to capture; desktop grabs it.
+	if not _is_touch_device():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	# Greybox body, visible only in TPS (the FPS camera sits inside it).
 	body_mesh = MeshInstance3D.new()
 	var cap := CapsuleMesh.new()
@@ -99,6 +118,19 @@ func get_wish_dir() -> Vector3:
 func set_crouch(value: bool) -> void:
 	_crouch_toggle = value
 
+## Public entry points shared by keyboard, touch buttons, and gamepad.
+func queue_jump() -> void:
+	_jump_queued = true
+
+func toggle_crouch() -> void:
+	_crouch_toggle = not _crouch_toggle
+
+func apply_look(dx: float, dy: float) -> void:
+	# Touch drag look: same yaw/pitch clamp as the mouse path.
+	rotate_y(-dx * TOUCH_LOOK_SENS)
+	_pitch = clampf(_pitch - dy * TOUCH_LOOK_SENS, -1.45, 1.45)
+	head.rotation.x = _pitch
+
 func toggle_camera() -> void:
 	camera_mode = 1 - camera_mode
 	cam_fps.current = camera_mode == 0
@@ -126,34 +158,46 @@ func _update_tps_camera() -> void:
 	if cam_pos.distance_to(target) > 0.1:
 		cam_tps.look_at(target, Vector3.UP)
 
+func _note_gamepad() -> void:
+	if _gamepad_noted:
+		return
+	_gamepad_noted = true
+	var hud := _get_hud()
+	if hud != null:
+		hud.call("set_help_gamepad")
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		rotate_y(-event.relative.x * MOUSE_SENS)
 		_pitch = clampf(_pitch - event.relative.y * MOUSE_SENS, -1.45, 1.45)
 		head.rotation.x = _pitch
-	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		if event.pressed:
-			if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
-				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-			else:
-				weapon.set_firing(true)
-		else:
-			weapon.set_firing(false)
-	elif event is InputEventKey and event.pressed and not event.echo:
-		match event.keycode:
-			KEY_V:
-				toggle_camera()
-			KEY_C:
-				_crouch_toggle = not _crouch_toggle
-			KEY_E:
-				try_use_drain()
-			KEY_R:
-				weapon.start_reload()
-			KEY_SPACE:
-				_jump_queued = true
-			KEY_ESCAPE:
-				if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-					Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		return
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		# Firing is polled from the "fire" action in _process; the click
+		# itself only grabs the mouse when it is not captured yet, and
+		# that click must not fire — it is suppressed until released.
+		if event.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+			_just_captured = true
+		elif not event.pressed:
+			_just_captured = false
+		return
+	if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+		_note_gamepad()
+	# Edge-triggered actions: keyboard keys and gamepad buttons alike.
+	if event.is_action_pressed("camera_toggle"):
+		toggle_camera()
+	elif event.is_action_pressed("crouch_toggle"):
+		_crouch_toggle = not _crouch_toggle
+	elif event.is_action_pressed("interact"):
+		try_use_drain()
+	elif event.is_action_pressed("reload"):
+		weapon.start_reload()
+	elif event.is_action_pressed("jump"):
+		_jump_queued = true
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func try_use_drain() -> void:
 	if teleporting:
@@ -194,25 +238,18 @@ func _physics_process(delta: float) -> void:
 			_finish_teleport()
 		move_and_slide()
 		return
-	var want_crouch: bool = _crouch_toggle or Input.is_physical_key_pressed(KEY_CTRL)
+	var want_crouch: bool = _crouch_toggle or Input.is_action_pressed("crouch_hold")
 	crouching = want_crouch
 	var speed: float = WALK_SPEED
 	if crouching:
 		speed = CROUCH_SPEED
-	elif Input.is_physical_key_pressed(KEY_SHIFT):
+	elif Input.is_action_pressed("sprint"):
 		speed = SPRINT_SPEED
 	speed *= weapon.get_speed_mult()
-	var ix := 0.0
-	if Input.is_physical_key_pressed(KEY_D):
-		ix += 1.0
-	if Input.is_physical_key_pressed(KEY_A):
-		ix -= 1.0
-	var iz := 0.0
-	if Input.is_physical_key_pressed(KEY_W):
-		iz -= 1.0
-	if Input.is_physical_key_pressed(KEY_S):
-		iz += 1.0
-	_wish_dir = transform.basis * Vector3(ix, 0.0, iz)
+	# One vector for every scheme: WASD keys, left stick, touch stick
+	# (the touch stick presses these same actions).
+	var move_vec: Vector2 = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	_wish_dir = transform.basis * Vector3(move_vec.x, 0.0, move_vec.y)
 	if _wish_dir.length() > 1.0:
 		_wish_dir = _wish_dir.normalized()
 	var target_h: Vector3 = _wish_dir * speed
@@ -246,6 +283,16 @@ func _physics_process(delta: float) -> void:
 			hud.call("show_message", "Back from the void!", 2.0)
 
 func _process(delta: float) -> void:
+	# Firing is polled here so mouse, gamepad RT (axis 5), and the touch
+	# FIRE button (which presses the same action) all take one path.
+	# The click that grabs the mouse is suppressed until it is released.
+	weapon.set_firing(not _just_captured and Input.is_action_pressed("fire"))
+	# Right-stick look, polled: same yaw/pitch as the mouse path.
+	var look_vec: Vector2 = Input.get_vector("look_left", "look_right", "look_up", "look_down")
+	if look_vec.length() > 0.01:
+		rotate_y(-look_vec.x * JOYPAD_LOOK_SPEED * delta)
+		_pitch = clampf(_pitch - look_vec.y * JOYPAD_LOOK_SPEED * delta, -1.45, 1.45)
+		head.rotation.x = _pitch
 	# Crouch camera lerp: 0.75m over 0.12s.
 	var target_y: float = EYE_CROUCH if crouching else EYE_STAND
 	head.position.y = move_toward(head.position.y, target_y, CROUCH_LERP_RATE * delta)
